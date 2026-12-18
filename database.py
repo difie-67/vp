@@ -1,0 +1,141 @@
+from pathlib import Path
+from datetime import timedelta
+import asyncpg
+from matching import compatible
+
+class DomainError(Exception):
+    pass
+
+class Database:
+    def __init__(self, pool):
+        self.pool = pool
+
+    @classmethod
+    async def connect(cls, dsn):
+        pool = await asyncpg.create_pool(dsn, min_size=1, max_size=6, command_timeout=30)
+        try:
+            async with pool.acquire() as c, c.transaction():
+                await c.execute('SELECT pg_advisory_xact_lock(81001)')
+                await c.execute(Path(__file__).with_name('schema.sql').read_text())
+        except Exception:
+            await pool.close()
+            raise
+        return cls(pool)
+
+    async def owned(self, user, channel_id, conn=None):
+        row = await (conn or self.pool).fetchrow('SELECT * FROM channels WHERE id=$1 AND owner_id=$2',channel_id,user)
+        if not row:
+            raise DomainError('Канал не найден или не принадлежит вам.')
+        return row
+
+    async def channels(self,user):
+        return await self.pool.fetch('SELECT * FROM channels WHERE owner_id=$1 ORDER BY id',user)
+
+    async def register(self,user,chat_id,title,username,subs,tags,dni,min_subs,duration,promo_id):
+        row = await self.pool.fetchrow('''
+            INSERT INTO channels(owner_id,tg_channel_id,title,username,subs_count,tags,dni_words,min_subs,
+               vp_duration_hours,promo_post_chat_id,promo_post_message_id)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$10)
+            ON CONFLICT(tg_channel_id) DO UPDATE SET title=EXCLUDED.title,username=EXCLUDED.username,
+               subs_count=EXCLUDED.subs_count,tags=EXCLUDED.tags,dni_words=EXCLUDED.dni_words,
+               min_subs=EXCLUDED.min_subs,vp_duration_hours=EXCLUDED.vp_duration_hours,
+               promo_post_message_id=EXCLUDED.promo_post_message_id,is_active=true
+            WHERE channels.owner_id=EXCLUDED.owner_id RETURNING id
+            ''',user,chat_id,title,username,subs,tags,dni,min_subs,duration,promo_id)
+        if not row:
+            raise DomainError('Этот канал уже зарегистрирован другим администратором.')
+        return row['id']
+
+    async def update_settings(self,user,cid,tags,dni,min_subs,duration,interval,active):
+        async with self.pool.acquire() as c,c.transaction():
+            await c.execute('SELECT pg_advisory_xact_lock(81002)')
+            await self.owned(user,cid,c)
+            await c.execute('''UPDATE channels SET tags=$2,dni_words=$3,min_subs=$4,
+                vp_duration_hours=$5,post_interval_minutes=$6,is_active=$7 WHERE id=$1''',
+                cid,tags,dni,min_subs,duration,interval,active)
+
+    async def eligible(self,c,a,b, ignore_swipe=False):
+        if not compatible(a,b):
+            return False
+        swipes=await c.fetch("""SELECT * FROM swipes WHERE
+            (from_channel_id=$1 AND to_channel_id=$2) OR
+            (from_channel_id=$2 AND to_channel_id=$1)""",a['id'],b['id'])
+        if any(s['action']=='ban' for s in swipes):
+            return False
+        previous=next((s for s in swipes if s['from_channel_id']==a['id']),None)
+        deals=await c.fetch("""SELECT *, completed_at > now()-interval '7 days' AS cooling
+          FROM vp_deals WHERE
+          (channel_a_id=$1 AND channel_b_id=$2) OR (channel_a_id=$2 AND channel_b_id=$1)
+          """,a['id'],b['id'])
+        if any(d['status'] in ('pending','approved') or
+               (d['status']=='completed' and d['cooling']) for d in deals):
+            return False
+        if previous and not ignore_swipe:
+            return previous['action']=='like' and any(
+                d['status']=='completed' and d['completed_at'] >= previous['created_at']
+                for d in deals)
+        return True
+
+    async def candidates(self,user,cid):
+        async with self.pool.acquire() as c:
+            a=await self.owned(user,cid,c)
+            rows=await c.fetch('''SELECT * FROM channels WHERE is_active AND owner_id<>$1
+                AND subs_count >= $2 AND min_subs <= $3 ORDER BY id''',user,a['min_subs'],a['subs_count'])
+            rows=sorted(rows,key=lambda b:(-len(set(a['tags']) & set(b['tags'])),b['id']))
+            result=[]
+            for b in rows:
+                if await self.eligible(c,a,b):
+                    result.append(b)
+                    if len(result)==30: break
+            return result
+
+    async def swipe(self,user,cid,target,action):
+        if action not in ('like','dislike','ban'):
+            raise DomainError('Неизвестное действие.')
+        async with self.pool.acquire() as c,c.transaction():
+            await c.execute('SELECT pg_advisory_xact_lock(81002)')
+            a=await self.owned(user,cid,c)
+            b=await c.fetchrow('SELECT * FROM channels WHERE id=$1',target)
+            if not b or not await self.eligible(c,a,b):
+                raise DomainError('Кандидат больше недоступен. Обновите поиск.')
+            await c.execute('''INSERT INTO swipes(from_channel_id,to_channel_id,action) VALUES($1,$2,$3)
+                ON CONFLICT(from_channel_id,to_channel_id) DO UPDATE SET action=EXCLUDED.action,created_at=now()''',cid,target,action)
+            if action=='like':
+                d=await c.fetchrow('INSERT INTO vp_deals(channel_a_id,channel_b_id) VALUES($1,$2) RETURNING *',cid,target)
+                return d,a,b
+            return None
+
+    async def deals(self,user):
+        return await self.pool.fetch('''SELECT d.*, a.title AS a_title,b.title AS b_title,
+            a.owner_id AS a_owner,b.owner_id AS b_owner,a.subs_count AS a_subs,b.subs_count AS b_subs,
+            a.tags AS a_tags,a.dni_words AS a_dni,a.vp_duration_hours AS a_duration,
+            b.vp_duration_hours AS b_duration
+            FROM vp_deals d JOIN channels a ON a.id=d.channel_a_id JOIN channels b ON b.id=d.channel_b_id
+            WHERE a.owner_id=$1 OR b.owner_id=$1 ORDER BY d.created_at DESC LIMIT 100''',user)
+
+    async def decide(self,user,did,accept):
+        async with self.pool.acquire() as c,c.transaction():
+            await c.execute('SELECT pg_advisory_xact_lock(81002)')
+            d=await c.fetchrow('SELECT * FROM vp_deals WHERE id=$1 FOR UPDATE',did)
+            if not d or d['status']!='pending':
+                raise DomainError('Заявка уже обработана или не найдена.')
+            a=await c.fetchrow('SELECT * FROM channels WHERE id=$1',d['channel_a_id'])
+            b=await self.owned(user,d['channel_b_id'],c)
+            if not accept:
+                await c.execute("UPDATE vp_deals SET status='cancelled' WHERE id=$1",did)
+                return a,b,False
+            if not compatible(a,b) or await c.fetchval('''SELECT EXISTS(SELECT 1 FROM swipes
+                WHERE action='ban' AND ((from_channel_id=$1 AND to_channel_id=$2) OR
+                 (from_channel_id=$2 AND to_channel_id=$1)))''',a['id'],b['id']):
+                raise DomainError('Условия каналов изменились. Отклоните заявку.')
+            now=await c.fetchval('SELECT now()')
+            for target,source in ((a,b),(b,a)):
+                last=await c.fetchval('''SELECT max(GREATEST(scheduled_publish_at,published_at))
+                   FROM post_queue WHERE target_channel_id=$1 AND status<>'failed' ''',target['id'])
+                when=max(now,last+timedelta(minutes=target['post_interval_minutes'])) if last else now
+                await c.execute('''INSERT INTO post_queue(deal_id,target_channel_id,source_chat_id,source_message_id,
+                     duration_hours,scheduled_publish_at) VALUES($1,$2,$3,$4,$5,$6)''',
+                     did,target['id'],source['promo_post_chat_id'],source['promo_post_message_id'],
+                     target['vp_duration_hours'],when)
+            await c.execute("UPDATE vp_deals SET status='approved' WHERE id=$1",did)
+            return a,b,True

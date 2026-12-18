@@ -1,0 +1,80 @@
+import asyncio
+import logging
+import hmac
+from aiohttp import web
+from aiogram import Bot,Dispatcher
+from aiogram.types import Update,BotCommand
+from aiogram.fsm.storage.memory import MemoryStorage,SimpleEventIsolation
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from config import Config
+from database import Database
+from handlers.bot import router
+from scheduler import Worker
+from web import api_auth,routes
+
+logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+log=logging.getLogger(__name__)
+
+async def health(r):
+    try:
+        await asyncio.wait_for(r.app['db'].pool.fetchval('SELECT 1'),3)
+        return web.json_response({'status':'ok'})
+    except Exception:
+        return web.json_response({'status':'unavailable'},status=503)
+
+async def webhook(r):
+    config=r.app['config']
+    if not hmac.compare_digest(r.headers.get('X-Telegram-Bot-Api-Secret-Token',''),config.webhook_secret):
+        raise web.HTTPForbidden()
+    try:
+        update=Update.model_validate(await r.json(),context={'bot':r.app['bot']})
+    except (ValueError,TypeError):
+        raise web.HTTPBadRequest()
+    await r.app['dp'].feed_update(r.app['bot'],update)
+    return web.Response(text='ok')
+
+async def startup(app):
+    config=app['config']
+    db=await Database.connect(config.database_url)
+    app['db']=db
+    bot=app['bot']
+    await bot.get_me()
+    await bot.set_my_commands([BotCommand(command='start',description='Открыть меню'),
+          BotCommand(command='add',description='Добавить канал'),BotCommand(command='cancel',description='Отменить действие')])
+    await bot.set_webhook(config.public_url+'/webhook',secret_token=config.webhook_secret,
+                          allowed_updates=app['dp'].resolve_used_update_types(),max_connections=10)
+    worker=Worker(db,bot,config.post_mode)
+    scheduler=AsyncIOScheduler(timezone='UTC')
+    scheduler.add_job(worker.tick,'interval',seconds=60,max_instances=1,coalesce=True,misfire_grace_time=60)
+    scheduler.add_job(worker.refresh,'interval',minutes=10,max_instances=1,coalesce=True)
+    scheduler.start()
+    app['scheduler']=scheduler
+    app['startup_tick']=asyncio.create_task(worker.tick())
+
+async def cleanup(app):
+    if 'scheduler' in app:
+        app['scheduler'].shutdown(wait=False)
+    if 'startup_tick' in app:
+        app['startup_tick'].cancel()
+        await asyncio.gather(app['startup_tick'],return_exceptions=True)
+    await app['dp'].storage.close()
+    await app['bot'].session.close()
+    if 'db' in app: await app['db'].pool.close()
+
+def build(config):
+    app=web.Application(middlewares=[api_auth],client_max_size=1024**2)
+    app['config']=config
+    app['bot']=Bot(config.token)
+    dp=Dispatcher(storage=MemoryStorage(),events_isolation=SimpleEventIsolation())
+    dp.include_router(router)
+    app['dp']=dp
+    app.router.add_get('/health',health)
+    app.router.add_post('/webhook',webhook)
+    routes(app)
+    app.on_startup.append(startup)
+    app.on_cleanup.append(cleanup)
+    return app
+
+if __name__=='__main__':
+    config=Config.load()
+    web.run_app(build(config),host='0.0.0.0',port=config.port)

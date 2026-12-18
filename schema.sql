@@ -1,0 +1,51 @@
+CREATE TABLE IF NOT EXISTS channels (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id BIGINT NOT NULL,
+ tg_channel_id BIGINT NOT NULL UNIQUE,
+ title TEXT NOT NULL, username TEXT,
+ subs_count INTEGER NOT NULL CHECK(subs_count >= 0),
+ tags TEXT[] NOT NULL DEFAULT '{}', dni_words TEXT[] NOT NULL DEFAULT '{}',
+ min_subs INTEGER NOT NULL DEFAULT 0 CHECK(min_subs >= 0),
+ vp_duration_hours INTEGER NOT NULL CHECK(vp_duration_hours IN (12,24)),
+ post_interval_minutes INTEGER NOT NULL DEFAULT 15 CHECK(post_interval_minutes BETWEEN 1 AND 1440),
+ promo_post_chat_id BIGINT NOT NULL, promo_post_message_id BIGINT NOT NULL,
+ is_active BOOLEAN NOT NULL DEFAULT true
+);
+CREATE INDEX IF NOT EXISTS channels_owner ON channels(owner_id);
+CREATE TABLE IF NOT EXISTS swipes (
+ from_channel_id BIGINT REFERENCES channels(id),
+ to_channel_id BIGINT REFERENCES channels(id),
+ action TEXT NOT NULL CHECK(action IN ('like','dislike','ban')),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ PRIMARY KEY(from_channel_id,to_channel_id),
+ CHECK(from_channel_id <> to_channel_id)
+);
+CREATE TABLE IF NOT EXISTS vp_deals (
+ id BIGSERIAL PRIMARY KEY,
+ channel_a_id BIGINT NOT NULL REFERENCES channels(id),
+ channel_b_id BIGINT NOT NULL REFERENCES channels(id),
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','completed','cancelled')),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ completed_at TIMESTAMPTZ,
+ CHECK(channel_a_id <> channel_b_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_deal ON vp_deals
+ (LEAST(channel_a_id,channel_b_id),GREATEST(channel_a_id,channel_b_id))
+ WHERE status IN ('pending','approved');
+CREATE INDEX IF NOT EXISTS deals_pair ON vp_deals(channel_a_id,channel_b_id);
+CREATE TABLE IF NOT EXISTS post_queue (
+ id BIGSERIAL PRIMARY KEY,
+ deal_id BIGINT NOT NULL REFERENCES vp_deals(id),
+ target_channel_id BIGINT NOT NULL REFERENCES channels(id),
+ source_chat_id BIGINT NOT NULL, source_message_id BIGINT NOT NULL,
+ duration_hours INTEGER NOT NULL CHECK(duration_hours IN (12,24)),
+ status TEXT NOT NULL DEFAULT 'waiting_publish'
+ CHECK(status IN ('waiting_publish','publishing','published','deleted','failed')),
+ scheduled_publish_at TIMESTAMPTZ NOT NULL,
+ published_at TIMESTAMPTZ, published_message_id BIGINT,
+ scheduled_delete_at TIMESTAMPTZ, claimed_at TIMESTAMPTZ,
+ error TEXT,
+ UNIQUE(deal_id,target_channel_id)
+);
+CREATE INDEX IF NOT EXISTS queue_publish ON post_queue(scheduled_publish_at) WHERE status='waiting_publish';
+CREATE INDEX IF NOT EXISTS queue_delete ON post_queue(scheduled_delete_at) WHERE status='published';
