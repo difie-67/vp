@@ -1,0 +1,89 @@
+"""Run only against a disposable PostgreSQL database: TEST_DATABASE_URL."""
+import os
+import unittest
+import asyncio
+from database import Database,DomainError
+
+@unittest.skipUnless(os.getenv('TEST_DATABASE_URL'),'set TEST_DATABASE_URL to a disposable database')
+class Flow(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels RESTART IDENTITY CASCADE')
+        self.a=await self.db.register(10,-100123,'A','a',100,['art'],[],50,12,1)
+        self.b=await self.db.register(20,-100456,'B','b',90,['art'],[],100,24,2)
+    async def asyncTearDown(self):
+        await self.db.pool.close()
+    async def test_deal_and_cooldown(self):
+        self.assertEqual([x['id'] for x in await self.db.candidates(10,self.a)],[self.b])
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        with self.assertRaises(DomainError): await self.db.swipe(20,self.b,self.a,'like')
+        with self.assertRaises(DomainError): await self.db.decide(10,d['id'],True)
+        await self.db.decide(20,d['id'],True)
+        q=await self.db.pool.fetch('SELECT * FROM post_queue ORDER BY target_channel_id')
+        self.assertEqual(len(q),2)
+        self.assertEqual([x['duration_hours'] for x in q],[12,24])
+        self.assertEqual([x['source_message_id'] for x in q],[2,1])
+        with self.assertRaises(DomainError): await self.db.decide(20,d['id'],True)
+        await self.db.pool.execute("UPDATE post_queue SET status='deleted'")
+        await self.db.pool.execute("UPDATE vp_deals SET status='completed',completed_at=now()")
+        self.assertEqual(await self.db.candidates(10,self.a),[])
+        await self.db.pool.execute("UPDATE swipes SET created_at=now()-interval '9 days'")
+        await self.db.pool.execute("UPDATE vp_deals SET completed_at=now()-interval '8 days'")
+        self.assertEqual(len(await self.db.candidates(10,self.a)),1)
+    async def test_ban(self):
+        await self.db.swipe(10,self.a,self.b,'ban')
+        self.assertEqual(await self.db.candidates(20,self.b),[])
+    async def test_atomic_concurrent(self):
+        result=await asyncio.gather(self.db.swipe(10,self.a,self.b,'like'),self.db.swipe(20,self.b,self.a,'like'),return_exceptions=True)
+        self.assertEqual(sum(isinstance(x,DomainError) for x in result),1)
+        self.assertEqual(await self.db.pool.fetchval('SELECT count(*) FROM vp_deals'),1)
+    async def test_worker(self):
+        from scheduler import Worker
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock,patch
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        await self.db.decide(20,d['id'],True)
+        bot=SimpleNamespace(forward_message=AsyncMock(side_effect=[SimpleNamespace(message_id=55),SimpleNamespace(message_id=56)]),
+                            delete_message=AsyncMock(),send_message=AsyncMock())
+        worker=Worker(self.db,bot,'forward')
+        with patch('scheduler.inspect_channel',new=AsyncMock()):
+            await worker.tick()
+            self.assertEqual(bot.forward_message.await_count,2)
+            rows=await self.db.pool.fetch("SELECT *,extract(epoch FROM (scheduled_delete_at-published_at))/3600 AS hours FROM post_queue ORDER BY target_channel_id")
+            self.assertEqual([r['status'] for r in rows],['published','published'])
+            self.assertEqual([int(r['hours']) for r in rows],[12,24])
+            await worker.tick()
+            self.assertEqual(bot.forward_message.await_count,2)
+            await self.db.pool.execute("UPDATE post_queue SET scheduled_delete_at=now()-interval '1 second'")
+            await worker.tick()
+            self.assertEqual(bot.delete_message.await_count,2)
+            self.assertEqual(await self.db.pool.fetchval('SELECT status FROM vp_deals'),'completed')
+    async def test_publish_spacing_after_delay(self):
+        from scheduler import Worker
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock,patch
+        c=await self.db.register(30,-100789,'C','c',120,['art'],[],0,12,3)
+        d1,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        await self.db.decide(20,d1['id'],True)
+        d2,_,_=await self.db.swipe(30,c,self.a,'like')
+        await self.db.decide(10,d2['id'],True)
+        # Simulate downtime: all scheduled times have passed.
+        await self.db.pool.execute("UPDATE post_queue SET scheduled_publish_at=now()-interval '1 hour'")
+        bot=SimpleNamespace(forward_message=AsyncMock(return_value=SimpleNamespace(message_id=55)),
+                            delete_message=AsyncMock(),send_message=AsyncMock())
+        with patch('scheduler.inspect_channel',new=AsyncMock()):
+            await Worker(self.db,bot,'forward').tick()
+        self.assertEqual(await self.db.pool.fetchval("SELECT count(*) FROM post_queue WHERE target_channel_id=$1 AND status='published'",self.a),1)
+        self.assertEqual(await self.db.pool.fetchval("SELECT count(*) FROM post_queue WHERE target_channel_id=$1 AND status='waiting_publish'",self.a),1)
+    async def test_ambiguous_restart(self):
+        from scheduler import Worker
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        await self.db.decide(20,d['id'],True)
+        await self.db.pool.execute("UPDATE post_queue SET status='publishing' WHERE target_channel_id=$1",self.a)
+        bot=SimpleNamespace(forward_message=AsyncMock(),delete_message=AsyncMock(),send_message=AsyncMock())
+        await Worker(self.db,bot,'forward').tick()
+        self.assertEqual(bot.forward_message.await_count,0)
+        self.assertEqual(await self.db.pool.fetchval("SELECT count(*) FROM post_queue WHERE status='failed'"),2)
+        self.assertEqual(await self.db.pool.fetchval('SELECT status FROM vp_deals'),'cancelled')
