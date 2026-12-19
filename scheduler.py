@@ -54,7 +54,7 @@ class Worker:
                            AND NOT EXISTS (SELECT 1 FROM post_queue p WHERE p.target_channel_id=q.target_channel_id
                              AND p.status='waiting_publish' AND (p.scheduled_publish_at,p.id)<(q.scheduled_publish_at,q.id))
                            AND NOT EXISTS (SELECT 1 FROM post_queue p WHERE p.target_channel_id=q.target_channel_id
-                             AND p.published_at + make_interval(mins=>ch.post_interval_minutes) > now())
+                             AND p.published_at + make_interval(mins=>coalesce(q.spacing_minutes,ch.post_interval_minutes)) > now())
                            ORDER BY q.scheduled_publish_at,q.id LIMIT 1""")
                         if not job: break
                         await c.execute("UPDATE post_queue SET status='publishing',claimed_at=now() WHERE id=$1",job['id'])

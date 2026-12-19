@@ -107,16 +107,17 @@ async def fetch_promo(bot,user,chat_id,message_id):
         pass
     return extract_promo(m)
 
-async def send_request(bot,result,app_url=None):
+async def send_request(bot,result,app_url=None,note=None):
     if result:
         d,a,b=result
         rows=[[('✅ Принять',f"decision:{d['id']}:yes"),('❌ Отклонить',f"decision:{d['id']}:no")],
               [link_button('Открыть РТ-пост',post_url(a))]]
         if app_url: rows.append([app_button('Открыть в приложении',app_url)])
-        await notify(bot,b['owner_id'],f"Входящая заявка ВП для «{b['title']}»\n\n"+card(a),keyboard(*rows))
+        text=f"Входящая заявка ВП для «{b['title']}»\n\n"+card(a)+(f"\n\n{note}" if note else '')
+        await notify(bot,b['owner_id'],text,keyboard(*rows))
 
-async def send_decision(bot,a,b,accepted):
-    status='принят. Публикации добавлены в очередь.' if accepted else 'отклонён.'
+async def send_decision(bot,a,b,accepted,auto=False):
+    status=('принят. Опубликуем в слот автопилота.' if auto else 'принят. Публикации добавлены в очередь.') if accepted else 'отклонён.'
     await notify(bot,a['owner_id'],f"ВП с «{b['title']}» {status}")
 
 async def backfill_previews(db,bot,pause=0.6):

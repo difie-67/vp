@@ -32,7 +32,7 @@ class Api(unittest.IsolatedAsyncioTestCase):
         await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs RESTART IDENTITY CASCADE')
         self.bot=fake_bot()
         app=web.Application(middlewares=[api_auth])
-        app.update(config=Config(TOKEN,'x','https://x.example','s'*20,'forward',1,frozenset({42})),db=self.db,bot=self.bot,bot_username='vpbot')
+        app.update(bg=set(),autopilot=NS(tick=AsyncMock()),config=Config(TOKEN,'x','https://x.example','s'*20,'forward',1,frozenset({42})),db=self.db,bot=self.bot,bot_username='vpbot')
         routes(app)
         self.client=TestClient(TestServer(app));await self.client.start_server()
     async def asyncTearDown(self):
@@ -90,3 +90,16 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call(42,'GET','/channels'))[1][0]['rt_url'],'https://t.me/alpha/9')
         body['post_link']='https://t.me/beta/9'
         self.assertEqual((await self.call(42,'PUT',f'/channels/{cid}',body))[0],409)
+
+    async def test_autopilot_api(self):
+        st,res=await self.call(42,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
+        cid=res['id']
+        st,ap=await self.call(42,'GET',f'/channels/{cid}/autopilot')
+        self.assertEqual((st,ap['enabled'],ap['ready']),(200,False,[]))
+        body={'enabled':True,'weekdays':[3],'time':'17:00','tz':'Europe/Moscow','quota':10,'gap':15}
+        st,ap=await self.call(42,'PUT',f'/channels/{cid}/autopilot',body)
+        self.assertEqual((st,ap['enabled'],ap['quota']),(200,True,10));self.assertIsNotNone(ap['next_run'])
+        self.assertTrue((await self.call(42,'GET','/channels'))[1][0]['auto'])
+        self.assertEqual((await self.call(42,'PUT',f'/channels/{cid}/autopilot',{**body,'tz':'Mars/Base'}))[0],400)
+        self.assertEqual((await self.call(42,'PUT',f'/channels/{cid}/autopilot',{**body,'weekdays':[]}))[0],400)
+        self.assertEqual((await self.call(7,'GET',f'/channels/{cid}/autopilot'))[0],409)

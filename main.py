@@ -10,6 +10,7 @@ from config import Config
 from database import Database
 from handlers.bot import router
 from scheduler import Worker
+from autopilot import Autopilot
 from telegram_service import backfill_previews
 from web import api_auth,routes
 
@@ -50,6 +51,8 @@ async def startup(app):
     scheduler=AsyncIOScheduler(timezone='UTC')
     scheduler.add_job(worker.tick,'interval',seconds=60,max_instances=1,coalesce=True,misfire_grace_time=60)
     scheduler.add_job(worker.refresh,'interval',minutes=10,max_instances=1,coalesce=True)
+    app['autopilot']=Autopilot(db,bot,config.public_url+'/?tab=deals',config.admin_ids)
+    scheduler.add_job(app['autopilot'].tick,'interval',seconds=90,max_instances=1,coalesce=True)
     scheduler.start()
     app['scheduler']=scheduler
     app['startup_tick']=asyncio.create_task(worker.tick())
@@ -69,6 +72,7 @@ async def cleanup(app):
 def build(config):
     app=web.Application(middlewares=[api_auth],client_max_size=1024**2)
     app['config']=config
+    app['bg']=set()
     app['bot']=Bot(config.token)
     dp=Dispatcher(storage=MemoryStorage(),events_isolation=SimpleEventIsolation())
     dp.include_router(router)

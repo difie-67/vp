@@ -1,6 +1,6 @@
 'use strict';
 const tg=window.Telegram?.WebApp;
-try{tg?.ready();tg?.expand();tg?.disableVerticalSwipes?.();tg?.setHeaderColor?.('#0e0f0c');tg?.setBackgroundColor?.('#0e0f0c')}catch{}
+try{tg?.ready();tg?.expand();tg?.disableVerticalSwipes?.();tg?.setHeaderColor?.('#1b1d18');tg?.setBackgroundColor?.('#1b1d18')}catch{}
 
 /* ---------- tiny DOM helpers (all dynamic text goes through text nodes) ---------- */
 const h=(tag,props,...kids)=>{
@@ -45,9 +45,9 @@ const I={
 };
 
 /* ---------- state & transport ---------- */
-const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,busy:false,epoch:0,queue:Promise.resolve()};
+const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,searchMode:{},busy:false,epoch:0,queue:Promise.resolve()};
 const showError=msg=>{errorBox.hidden=!msg;errorBox.textContent=msg||''};
-function toast(text){const t=$('#toast');t.textContent=text;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,2400)}
+function toast(text){const t=$('#toast');t.textContent=text;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,2600)}
 async function api(path,method='GET',body){
   const res=await fetch('/api'+path,{method,headers:{'X-Telegram-Init-Data':tg?.initData||'','Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
   const data=await res.json().catch(()=>({}));
@@ -70,25 +70,7 @@ function photoUrl(ch){
   return photoCache.get(key);
 }
 
-/* ---------- shared building blocks ---------- */
-const tiles=(items,cls='')=>h('div',{class:'tiles'},items.length?items.map(x=>h('span',{class:'tile '+cls},x)):h('span',{class:'tile none'},'—'));
-const heading=(html,sub)=>h('div',{class:'fade'},h('h1',{class:'title'},html),sub&&h('p',{class:'sub'},sub));
-const mark=t=>h('span',{class:'mark'},t);
-const btn=(label,cls,fn,arrow)=>{const b=h('button',{type:'button',class:'btn '+cls,onclick:fn},label);if(arrow)b.append(raw(PIXEL_ARROW));return b};
-function empty(mood,title,text,action){return h('div',{class:'empty fade'},mascot(mood),h('h2',{},title),h('p',{},text),action)}
-function cover(ch,badge,extra){
-  const c=h('div',{class:'cover plain'},h('div',{class:'top'},badge&&h('span',{class:'sticker'},badge),extra),
-    h('div',{},h('h2',{},ch.title),ch.username&&h('span',{class:'handle'},'@'+ch.username)));
-  c.append(mascot('smug'));
-  photoUrl(ch).then(u=>{if(u){c.style.setProperty('--photo',`url("${u}")`);c.classList.remove('plain');c.classList.add('photo');c.querySelector('.mascot')?.remove()}});
-  return c;
-}
-function facts(ch){
-  const cell=(v,l)=>h('div',{},h('b',{},v),h('small',{},l));
-  return h('div',{class:'facts'},cell(fmt(ch.subs_count),'подписчиков'),cell(ch.min_subs?'от '+fmt(ch.min_subs):'любой',ch.min_subs?'порог':'порог'),cell(ch.vp_duration_hours+' ч','размещение'));
-}
-
-/* ---------- original post formatting: entities, premium emoji ---------- */
+/* ---------- the RT post in its original formatting ---------- */
 const emojiData=new Map();let emojiBatch=[],emojiTimer=0;
 function emojiNode(span,id){
   const apply=()=>{const d=emojiData.get(id);if(!d)return;const fall=span.textContent;
@@ -108,64 +90,95 @@ function link(href,kids){
   a.onclick=ev=>{ev.stopPropagation();if(!tg)return;ev.preventDefault();/^https?:\/\/(t|telegram)\.me\//i.test(href)?tg.openTelegramLink(href):tg.openLink(href)};
   return a;
 }
-function wrap(ent,node,seg){
+function wrap(ent,kids,seg){
   switch(ent.type){
-    case 'bold':return h('strong',{},node);
-    case 'italic':return h('em',{},node);
-    case 'underline':return h('u',{},node);
-    case 'strikethrough':return h('s',{},node);
-    case 'code':return h('code',{},node);
-    case 'pre':return h('span',{class:'pre'},node);
-    case 'blockquote':case 'expandable_blockquote':return h('span',{class:'bq'},node);
-    case 'spoiler':return h('span',{class:'spoiler',onclick:ev=>{if(ev.currentTarget.classList.contains('shown'))return;ev.stopPropagation();ev.currentTarget.classList.add('shown')}},node);
-    case 'text_link':{const u=safeHref(ent.url);return u?link(u,node):node}
-    case 'url':{const u=safeHref(seg);return u?link(u,node):node}
-    case 'mention':return link('https://t.me/'+seg.replace(/^@/,''),node);
-    case 'email':return link('mailto:'+seg,node);
-    case 'hashtag':case 'cashtag':case 'bot_command':case 'phone_number':return h('span',{class:'hash'},node);
-    default:return node;
+    case 'bold':return h('strong',{},kids);
+    case 'italic':return h('em',{},kids);
+    case 'underline':return h('u',{},kids);
+    case 'strikethrough':return h('s',{},kids);
+    case 'code':return h('code',{},kids);
+    case 'pre':return h('span',{class:'pre'},kids);
+    case 'blockquote':case 'expandable_blockquote':return h('span',{class:'bq'},kids);
+    case 'spoiler':return h('span',{class:'spoiler',onclick:ev=>{if(ev.currentTarget.classList.contains('shown'))return;ev.stopPropagation();ev.currentTarget.classList.add('shown')}},kids);
+    case 'custom_emoji':{const s=h('span',{class:'cem'},kids);emojiNode(s,ent.custom_emoji_id);return s}
+    case 'text_link':{const u=safeHref(ent.url);return u?link(u,kids):kids}
+    case 'url':{const u=safeHref(seg);return u?link(u,kids):kids}
+    case 'mention':return link('https://t.me/'+seg.replace(/^@/,''),kids);
+    case 'email':return link('mailto:'+seg,kids);
+    case 'hashtag':case 'cashtag':case 'bot_command':case 'phone_number':return h('span',{class:'hash'},kids);
+    default:return kids;
   }
 }
-// Telegram entity offsets are UTF-16 units, exactly what JS strings index by
-function richText(text,ents){
-  ents=(ents||[]).filter(e=>e.offset>=0&&e.length>0&&e.offset<text.length);
-  if(!ents.length)return document.createTextNode(text);
-  const cuts=new Set([0,text.length]);
-  for(const e of ents){cuts.add(e.offset);cuts.add(Math.min(text.length,e.offset+e.length))}
-  const pts=[...cuts].sort((a,b)=>a-b),out=h('span');
-  for(let k=0;k<pts.length-1;k++){
-    const a=pts[k],b=pts[k+1],seg=text.slice(a,b);
-    const active=ents.filter(e=>e.offset<=a&&e.offset+e.length>=b).sort((x,y)=>x.offset-y.offset||y.length-x.length);
-    const emo=active.find(e=>e.type==='custom_emoji');
-    let node=document.createTextNode(seg);
-    if(emo){node=h('span',{class:'cem'},node);emojiNode(node,emo.custom_emoji_id)}
-    for(const e of active.filter(e=>e!==emo).reverse())node=wrap(e,node,seg);
-    out.append(node);
+const BLOCK=new Set(['blockquote','expandable_blockquote','pre']);
+const byStart=(x,y)=>x.offset-y.offset||y.length-x.length;
+// Entities form a tree: each one wraps everything nested inside it, so a quote with bold/italic
+// inside stays ONE quote. Offsets are UTF-16 units — exactly how JS strings are indexed.
+function tree(text,ents,start,end){
+  const out=[];let pos=start,dropLead=false;
+  const plain=(a,b,dropTail)=>{let s=text.slice(a,b);
+    if(dropLead&&s[0]==='\n')s=s.slice(1);if(dropTail&&s.endsWith('\n'))s=s.slice(0,-1);
+    dropLead=false;if(s)out.push(document.createTextNode(s))};
+  ents=[...ents].sort(byStart);
+  while(ents.length){
+    const e=ents.shift(),eEnd=e.offset+e.length,block=BLOCK.has(e.type);
+    if(e.offset>pos)plain(pos,e.offset,block);
+    const inner=[],rest=[];
+    for(const x of ents){const xEnd=x.offset+x.length;
+      if(x.offset>=eEnd)rest.push(x);
+      else if(xEnd<=eEnd)inner.push(x);
+      else{inner.push({...x,length:eEnd-x.offset});rest.push({...x,offset:eEnd,length:xEnd-eEnd})}}  // crossing entity: split
+    ents=rest.sort(byStart);
+    out.push(wrap(e,tree(text,inner,e.offset,eEnd),text.slice(e.offset,eEnd)));
+    pos=eEnd;dropLead=block;   // a block already breaks the line: skip one newline around it
   }
+  if(pos<end)plain(pos,end,false);
   return out;
 }
+function richText(text,ents){
+  ents=(ents||[]).filter(e=>e.offset>=0&&e.length>0&&e.offset<text.length).map(e=>({...e,length:Math.min(e.length,text.length-e.offset)}));
+  return tree(text,ents,0,text.length);
+}
 
-// the RT post, quoted in place: shown unfolded with its original formatting; tap the header to fold
-function quote(ch,{folded=false}={}){
-  const open=h('a',{class:'link',href:ch.rt_url,target:'_blank',rel:'noopener',onclick:ev=>{ev.stopPropagation();if(tg?.openTelegramLink){ev.preventDefault();tg.openTelegramLink(ch.rt_url)}}},'Открыть в Telegram ↗');
-  const kind={photo:'фото',video:'видео',animation:'гиф',document:'файл',audio:'аудио',voice:'голосовое',sticker:'стикер'}[ch.rt_media];
-  const note=ch.rt_text?null:(ch.rt_synced?'Пост без текста.':'Превью ещё готовится — обновите приложение через минуту.');
-  const body=h('div',{class:'q-text'+(note?' soft':'')},note||richText(ch.rt_text,ch.rt_entities));
-  const q=h('div',{class:'quote'+(folded?'':' open'),role:'button',tabindex:0,'aria-expanded':String(!folded)},
-    h('div',{class:'q-head'},h('span',{},'РТ-пост'+(kind?' · '+kind:'')),raw(I.chev)),body,h('div',{class:'q-more'},'развернуть'),h('div',{class:'q-foot'},open));
-  const toggle=()=>{q.setAttribute('aria-expanded',String(q.classList.toggle('open')))};
-  q.onclick=toggle;q.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();toggle()}};
-  return q;
+/* ---------- shared building blocks ---------- */
+const tiles=(items,cls='')=>h('div',{class:'tiles'},items.length?items.map(x=>h('span',{class:'tile '+cls},x)):h('span',{class:'tile none'},'—'));
+const heading=(title,sub)=>h('div',{class:'fade intro'},h('h1',{class:'title'},title),sub&&h('p',{class:'sub'},sub));
+const btn=(label,cls,fn,arrow)=>{const b=h('button',{type:'button',class:'btn '+cls,onclick:fn},label);if(arrow)b.append(raw(PIXEL_ARROW));return b};
+function empty(mood,title,text,action){return h('div',{class:'empty glass fade'},mascot(mood),h('h2',{},title),h('p',{},text),action)}
+const KIND={photo:'фото',video:'видео',animation:'гиф',document:'файл',audio:'аудио',voice:'голосовое',sticker:'стикер'};
+function openPost(ch){return h('a',{class:'link',href:ch.rt_url,target:'_blank',rel:'noopener',onclick:ev=>{ev.stopPropagation();if(tg?.openTelegramLink){ev.preventDefault();tg.openTelegramLink(ch.rt_url)}}},'открыть ↗')}
+// picture of the post at its own proportions: nothing is cropped
+function media(ch){
+  if(!ch.photo)return null;
+  const box=h('div',{class:'media loading'});
+  photoUrl(ch).then(u=>{if(!u)return box.remove();const img=h('img',{src:u,alt:'',draggable:'false'});
+    img.onload=()=>box.classList.remove('loading');box.append(img)});
+  return box;
 }
-function businessCard(ch,{badge,terms}={}){
-  const test=ch.own?h('span',{class:'sticker test'},'ваш · тест'):null;
-  const card=h('article',{class:'paper'},cover(ch,badge,test),
-    h('div',{class:'inner'},facts(ch),
-      h('div',{class:'cap'},'Тематика'),tiles(ch.tags),
-      h('div',{class:'cap'},'Не рекламирует'),tiles(ch.dni_words,'no'),
-      terms&&h('div',{class:'terms'},terms),quote(ch)));
-  return card;
+function post(ch){
+  const note=ch.rt_text?null:(ch.rt_synced?null:'Превью ещё готовится — обновите приложение через минуту.');
+  return h('section',{class:'post'},
+    h('div',{class:'post-top'},h('span',{class:'cap'},'РТ-пост'+(KIND[ch.rt_media]?' · '+KIND[ch.rt_media]:'')),openPost(ch)),
+    media(ch),
+    ch.rt_text?h('div',{class:'rt'},richText(ch.rt_text,ch.rt_entities)):note&&h('div',{class:'rt soft'},note));
 }
+function factsLine(ch){
+  return h('div',{class:'facts'},h('span',{},h('b',{},fmt(ch.subs_count)),' подписчиков'),
+    h('span',{},'порог ',h('b',{},ch.min_subs?fmt(ch.min_subs):'нет')),h('span',{},'размещение ',h('b',{},ch.vp_duration_hours+' ч')));
+}
+// the business card: who they are, their RT post proudly in the middle, then the rules
+function businessCard(ch,{badge,status,terms,cls='',footer}={}){
+  return h('article',{class:'card glass '+cls},
+    h('header',{class:'bc-head'+(ch.photo?'':' with-mascot')},
+      h('div',{class:'bc-id'},
+        h('div',{class:'bc-badges'},status,badge&&h('span',{class:'badge'},badge),ch.own&&h('span',{class:'badge test'},'ваш · тест')),
+        h('h2',{},ch.title),ch.username&&h('div',{class:'handle'},'@'+ch.username)),
+      ch.photo?null:mascot('smug')),
+    factsLine(ch),post(ch),
+    h('div',{class:'rules'},h('div',{class:'cap'},'Тематика'),tiles(ch.tags),
+      ch.dni_words.length?[h('div',{class:'cap'},'Не рекламирует'),tiles(ch.dni_words,'no')]:null),
+    terms&&h('div',{class:'terms'},terms),footer);
+}
+const statusPill=(on,onText,offText)=>h('span',{class:'pill'+(on?' on':'')},on?onText:offText);
 
 /* ---------- swipe deck (Tinder-style) ---------- */
 function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
@@ -189,7 +202,7 @@ function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
     const card=stage.querySelector('.front'),item=items[i],out=action.dir==='left'?-1:1;
     card.classList.remove('back');card.classList.add('fly');
     card.style.transform=`translate(${out*130}vw,40px) rotate(${out*22}deg)`;card.style.opacity='0';
-    setTimeout(()=>{i++;locked=false;paint();onPick(item,action.id,items.length-i)},230);
+    setTimeout(()=>{i++;locked=false;paint();window.scrollTo({top:Math.min(scrollY,stage.offsetTop-80)});onPick(item,action.id,items.length-i)},230);
   }
   function gesture(card){
     let sx=0,sy=0,dx=0,mode=null,t0=0,lastY=0,lastT=0,vy=0,down=false,moved=false;
@@ -225,7 +238,12 @@ function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
   root.keyHandler=ev=>{if(ev.key==='ArrowRight')commit(byDir('right'));if(ev.key==='ArrowLeft')commit(byDir('left'))};
   paint();return root;
 }
-document.addEventListener('keydown',ev=>{const d=content.querySelector('.deck');d?.keyHandler?.(ev)});
+document.addEventListener('keydown',ev=>{if(ev.target.matches?.('input,textarea'))return;content.querySelector('.deck')?.keyHandler?.(ev)});
+
+/* the tab bar stays at the bottom: while typing it is hidden instead of riding on the keyboard */
+const isField=el=>el?.matches?.('input:not([type=checkbox]):not([type=radio]),textarea,select');
+document.addEventListener('focusin',ev=>{if(isField(ev.target))document.body.classList.add('typing')});
+document.addEventListener('focusout',()=>setTimeout(()=>{if(!isField(document.activeElement))document.body.classList.remove('typing')},80));
 
 /* ---------- screens ---------- */
 function navigate(tab){S.tab=tab;S.view=null;render()}
@@ -255,22 +273,25 @@ async function render(){
   if(S.tab==='deals')return content.append(...dealsScreen());
   await searchScreen(my);
 }
+const seg=(items,cur,pick)=>h('div',{class:'seg'},items.map(([id,label,extra])=>h('button',{type:'button',class:id===cur?'on':'',onclick:()=>pick(id)},label,extra)));
 
-/* search */
+/* search: manual swiping or the autopilot */
 async function searchScreen(my){
-  content.append(heading(['Найти ',mark('партнёра')],'Свайп вправо — предложить ВП, влево — пропустить.'));
+  content.append(heading('Поиск партнёров','Свайп вправо — предложить ВП, влево — пропустить. Или доверьте поиск автопилоту.'));
   if(!S.channels.length)return content.append(empty('think','Сначала добавьте канал','Нужен ваш канал и РТ-пост — по ним мы найдём пару.',btn('Добавить канал','lime',openAdd,true)));
-  if(S.channels.length>1)content.append(h('div',{class:'chiprow'},S.channels.map(c=>h('button',{class:'pick'+(c.id===S.selected?' on':''),onclick:()=>{S.selected=c.id;render()}},c.title))));
+  if(S.channels.length>1)content.append(h('div',{class:'chiprow'},S.channels.map(c=>h('button',{class:'pick'+(c.id===S.selected?' on':''),onclick:()=>{S.selected=c.id;render()}},c.title,c.auto?h('i',{class:'dot'}):null))));
   const own=S.channels.find(c=>c.id===S.selected);
+  const mode=S.searchMode[own.id]||(own.auto?'auto':'manual');
+  content.append(seg([['manual','Вручную'],['auto','Автопилот',own.auto?h('i',{class:'dot'}):null]],mode,m=>{S.searchMode[own.id]=m;render()}));
+  if(mode==='auto')return autoScreen(own,my);
   if(!own.is_active)return content.append(empty('smug','Поиск на паузе','Канал выключен — включите его в настройках.',btn('Настройки канала','line',()=>openEdit(own.id))));
   const holder=h('div',{},h('div',{class:'skeleton'}));content.append(holder);
   content.append(h('div',{class:'after-deck'},btn('Пропущенные ранее','line block',()=>{S.view={name:'history'};render()})));
   try{
     const rows=await api(`/channels/${own.id}/candidates`);if(my!==S.epoch)return;
     holder.replaceChildren(deck({
-      items:rows,render:c=>businessCard(c,{badge:own.tags.some(t=>c.tags.includes(t))?'общие теги':'подходит по условиям'}),
-      labels:{right:'ВП!',left:'Мимо'},
-      hint:'тяните карточку, чтобы выбрать',
+      items:rows,render:c=>businessCard(c,{badge:own.tags.some(t=>c.tags.includes(t))?'общие теги':null,cls:'swipe'}),
+      labels:{right:'ВП!',left:'Мимо'},hint:'тяните карточку, чтобы выбрать',
       actions:[{id:'dislike',dir:'left',label:'Мимо',icon:I.close,cls:'no'},{id:'ban',dir:'left',aux:true,label:'В ЧС',icon:I.ban,cls:'sm',confirm:'Добавить канал в постоянный ЧС?'},{id:'like',dir:'right',label:'Предложить',icon:I.heart,cls:'big'}],
       empty:()=>empty('cheer','Пока всё','Новые каналы и доступные повторные ВП появятся здесь.',btn('Обновить','line',()=>run(load))),
       onPick:(c,action)=>enqueue(async()=>{await api(`/channels/${own.id}/swipe`,'POST',{target:c.id,action});if(action==='like')toast('Заявка отправлена')}),
@@ -278,54 +299,104 @@ async function searchScreen(my){
   }catch(err){if(my===S.epoch){holder.replaceChildren();showError(err.message)}}
 }
 
+/* autopilot */
+const DAYS=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+const slotText=x=>x?new Date(x).toLocaleString('ru-RU',{weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}):'—';
+function miniRow(ch,state){
+  const row=h('div',{class:'mini-row'});
+  const more=h('button',{type:'button',class:'link plain',onclick:()=>{const open=row.nextElementSibling?.classList.contains('card');
+    if(open){row.nextElementSibling.remove();more.textContent='визитка ↓'}else{row.after(businessCard(ch,{cls:'inline'}));more.textContent='свернуть ↑'}}},'визитка ↓');
+  row.append(h('div',{},h('b',{},ch.title),h('small',{},fmt(ch.subs_count)+' подписчиков · '+state)),more);
+  return row;
+}
+async function autoScreen(own,my){
+  const holder=h('div',{},h('div',{class:'skeleton',style:'height:260px'}));content.append(holder);
+  let ap;try{ap=await api(`/channels/${own.id}/autopilot`)}catch(err){holder.replaceChildren();return showError(err.message)}
+  if(my!==S.epoch)return;
+  const tz=ap.tz||Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/Moscow';
+  let days=new Set(ap.weekdays),enabled=ap.enabled;
+  const dayRow=h('div',{class:'days'});
+  const paintDays=()=>dayRow.replaceChildren(...DAYS.map((d,i)=>h('button',{type:'button',class:'pick'+(days.has(i)?' on':''),onclick:()=>{days.has(i)?days.delete(i):days.add(i);paintDays()}},d)));
+  paintDays();
+  const time=h('input',{type:'time',value:ap.time,required:true});
+  const quota=input('number',ap.quota,{min:1,max:50,step:1,inputmode:'numeric',required:true});
+  const gap=input('number',ap.gap,{min:1,max:1440,step:1,inputmode:'numeric',required:true});
+  const save=async on=>{
+    if(!days.size)throw Error('Выберите хотя бы один день.');
+    await api(`/channels/${own.id}/autopilot`,'PUT',{enabled:on,weekdays:[...days],time:time.value,tz:ap.tz||tz,quota:Number(quota.value),gap:Number(gap.value)});
+    own.auto=on;toast(on?'Автопилот включён — начинаю искать':'Сохранено');S.searchMode[own.id]='auto';await load();
+  };
+  const sw=h('button',{type:'button',class:'switch'+(enabled?' on':''),role:'switch','aria-checked':String(enabled),'aria-label':'Автопилот',
+    onclick:()=>run(()=>save(!enabled))});
+  const ready=ap.ready.length,pct=Math.min(100,Math.round(ready/ap.quota*100));
+  const status=h('div',{class:'glass card auto-status'},
+    h('div',{class:'auto-head'},h('div',{},h('h2',{},'Автопилот'),h('small',{},enabled?'ищет партнёров и отправляет заявки сам':'выключен — работает ручной режим')),sw),
+    enabled&&h('div',{class:'slot'},h('span',{class:'cap'},'Ближайший слот'),h('b',{},slotText(ap.next_run))),
+    h('div',{class:'meter'},h('i',{style:`width:${pct}%`})),
+    h('div',{class:'meter-text'},h('span',{},h('b',{},ready),' из ',h('b',{},ap.quota),' готовы к публикации'),h('span',{},ap.waiting.length+' ждут ответа')));
+  const form=h('form',{class:'glass card auto-form'},
+    fieldBlock('Дни',dayRow,'Например, только четверг — раз в неделю.'),
+    h('div',{class:'row two'},fieldBlock('Время',time),fieldBlock('Норма партнёров',quota)),
+    fieldBlock('Промежуток между постами, мин',gap,'Пауза между РТ-постами партнёров в вашем канале.'),
+    h('small',{class:'muted tz'},'Часовой пояс: '+(ap.tz||tz)),
+    h('button',{type:'submit',class:'btn lime block'},enabled?'Сохранить расписание':'Сохранить и включить'));
+  form.onsubmit=ev=>{ev.preventDefault();run(()=>save(true))};
+  const how=h('details',{class:'how'},h('summary',{},'Как это работает'),
+    h('p',{},'Автопилот сразу начинает искать подходящие каналы и сам отправляет им заявки от имени вашей визитки — не дожидаясь дня публикации.'),
+    h('p',{},'Принятые заявки откладываются до ближайшего слота. В слот бот публикует РТ-посты партнёров у вас с заданным промежутком, ваш пост выходит у них.'),
+    h('p',{},'Если норма не набралась, бот добирает партнёров по мере появления, а в слот публикует всё найденное и присылает отчёт. Заявки без ответа больше 3 дней освобождают место.'));
+  const lists=h('div',{class:'stack'},
+    ap.ready.length?h('div',{class:'glass card'},h('div',{class:'cap'},'Готовы к слоту'),ap.ready.map(c=>miniRow(c,'принял'))):null,
+    ap.waiting.length?h('div',{class:'glass card'},h('div',{class:'cap'},'Ждут ответа'),ap.waiting.map(c=>miniRow(c,'заявка отправлена'))):null);
+  holder.replaceChildren(h('div',{class:'stack fade'},status,form,lists,how));
+}
 
 /* skipped earlier: take a skip back and propose a VP after all */
 async function historyScreen(my){
-  content.append(heading(['Пропущенные ',mark('ранее')],'Передумали? Предложите ВП тем, кого смахнули влево.'));
+  content.append(heading('Пропущенные ранее','Передумали? Предложите ВП тем, кого смахнули влево.'));
   const own=S.channels.find(c=>c.id===S.selected);
   if(!own)return content.append(empty('think','Нет каналов','Сначала добавьте канал.'));
   const list=h('div',{class:'stack'},h('div',{class:'skeleton',style:'height:180px'}));content.append(list);
   try{
     const rows=await api(`/channels/${own.id}/history`);if(my!==S.epoch)return;
+    const none=()=>empty('smug','Пусто','Пропущенных кандидатов, которым можно предложить ВП, сейчас нет.');
     list.replaceChildren(...(rows.length?rows.map(c=>{
-      const card=h('article',{class:'panel ch dark-panel fade'},cover(c,'пропущен'),
-        h('div',{class:'mini'},h('span',{},h('b',{},fmt(c.subs_count)),' подписчиков'),'·',h('span',{},h('b',{},c.vp_duration_hours+' ч'))),tiles(c.tags),quote(c,{folded:true}),
-        btn('Предложить ВП','lime block',()=>run(async()=>{
+      const card=businessCard(c,{badge:'пропущен',cls:'fade',footer:btn('Предложить ВП','lime block',()=>run(async()=>{
           await api(`/channels/${own.id}/swipe`,'POST',{target:c.id,action:'like',revive:true});
-          toast('Заявка отправлена');card.remove();if(!list.children.length)list.append(empty('cheer','Пусто','Пропущенных кандидатов больше нет.'))})));
-      return card}):[empty('smug','Пусто','Пропущенных кандидатов, которым можно предложить ВП, сейчас нет.')]));
+          toast('Заявка отправлена');card.remove();if(!list.children.length)list.append(none())}))});
+      return card}):[none()]));
   }catch(err){if(my===S.epoch){list.replaceChildren();showError(err.message)}}
 }
 
 /* deals */
 const STATUS={pending:'ждёт ответа',approved:'в работе',completed:'завершён',cancelled:'отменён'};
 const POST_STATUS={waiting_publish:'ждёт публикации',publishing:'публикуется',published:'опубликован',deleted:'удалён',failed:'ошибка'};
+const dealStatus=d=>d.status==='approved'&&d.auto&&!d.queued?'ждёт слота':STATUS[d.status]||d.status;
 function dealsScreen(){
-  const out=[heading(['Заяв',mark('ки')],'Входящие предложения и история ВП.')];
+  const out=[heading('Заявки','Входящие предложения и история ВП.')];
   const pending=S.deals.filter(d=>d.incoming&&d.status==='pending');
   const mode=S.dealsMode||(pending.length?'swipe':'list');
-  out.push(h('div',{class:'seg'},
-    h('button',{class:mode==='swipe'?'on':'',onclick:()=>{S.dealsMode='swipe';render()}},'Свайпы',pending.length?h('b',{},pending.length):null),
-    h('button',{class:mode==='list'?'on':'',onclick:()=>{S.dealsMode='list';render()}},'Список',h('b',{},S.deals.length))));
+  out.push(seg([['swipe','Свайпы',pending.length?h('b',{},pending.length):null],['list','Список',h('b',{},S.deals.length)]],mode,m=>{S.dealsMode=m;render()}));
   if(mode==='swipe'){
     out.push(pending.length?deck({
       items:pending,labels:{right:'Беру',left:'Нет'},hint:'вправо — принять · влево — отклонить',
-      render:d=>businessCard(d.partner,{badge:'заявка',terms:[h('b',{},'Условия. '),`Ваш пост в «${d.partner.title}» — ${d.a_duration} ч, пост партнёра у вас — ${d.b_duration} ч.`]}),
+      render:d=>businessCard(d.partner,{badge:d.auto?'заявка автопилота':'заявка',cls:'swipe',terms:[h('b',{},'Условия. '),`Ваш пост в «${d.partner.title}» — ${d.a_duration} ч, пост партнёра у вас — ${d.b_duration} ч.`]}),
       actions:[{id:'no',dir:'left',label:'Отклонить',icon:I.close,cls:'no'},{id:'yes',dir:'right',label:'Принять',icon:I.check,cls:'big'}],
       empty:()=>empty('cheer','Все разобраны','Новых входящих заявок нет.',btn('Весь список','line',()=>{S.dealsMode='list';render()})),
       onPick:(d,action)=>{const accept=action==='yes';d.status=accept?'approved':'cancelled';updateChrome();
-        enqueue(async()=>{await api(`/deals/${d.id}/decision`,'POST',{accept});toast(accept?'ВП принят — публикации в очереди':'Заявка отклонена')})},
+        enqueue(async()=>{await api(`/deals/${d.id}/decision`,'POST',{accept});toast(accept?'ВП принят':'Заявка отклонена')})},
     }):empty('smug','Входящих нет','Предложите ВП в поиске — ответ придёт сюда и в чат.',btn('Найти партнёра','lime',()=>navigate('search'),true)));
     return out;
   }
   if(!S.deals.length)return [...out,empty('think','Заявок нет','Свайпните вправо подходящий канал в поиске.',btn('Найти партнёра','lime',()=>navigate('search'),true))];
   const list=h('div',{class:'stack'});
   for(const d of [...S.deals].sort((a,b)=>Number(b.incoming&&b.status==='pending')-Number(a.incoming&&a.status==='pending'))){
-    const p=d.partner,card=h('article',{class:'panel deal dark-panel fade'},
-      h('div',{class:'head'},h('div',{},h('div',{class:'when'},(d.incoming?'входящая':'исходящая')+' · '+time(d.created_at)),h('h3',{},d.a_title+' ↔ '+d.b_title)),
-        h('span',{class:'state s-'+d.status},STATUS[d.status]||d.status)),
-      h('div',{class:'mini muted',style:'font-size:12.5px'},`${d.a_title}: ${d.a_duration} ч · ${d.b_title}: ${d.b_duration} ч · ПДП партнёра ${fmt(p.subs_count)}`),
-      tiles(p.tags),quote(p));
+    const p=d.partner,card=h('article',{class:'glass card deal fade'},
+      h('div',{class:'head'},h('div',{},h('div',{class:'when'},(d.incoming?'входящая':'исходящая')+(d.auto?' · автопилот':'')+' · '+time(d.created_at)),h('h3',{},d.a_title+' ↔ '+d.b_title)),
+        h('span',{class:'pill s-'+d.status+(d.status==='approved'?' on':'')},dealStatus(d))),
+      h('div',{class:'muted small'},`${d.a_title}: ${d.a_duration} ч · ${d.b_title}: ${d.b_duration} ч · ПДП партнёра ${fmt(p.subs_count)}`));
+    const more=btn('Визитка партнёра ↓','line block',()=>{const c=card.querySelector('.card');if(c){c.remove();more.textContent='Визитка партнёра ↓'}else{more.after(businessCard(p,{cls:'inline'}));more.textContent='Свернуть визитку ↑'}});
+    card.append(more);
     if(d.incoming&&d.status==='pending')card.append(h('div',{class:'row'},
       btn('Отклонить','line',()=>decide(d,false)),btn('Принять','lime',()=>decide(d,true))));
     if(d.posts.length)card.append(h('div',{class:'timeline'},d.posts.map(x=>h('div',{},h('b',{},x.title+' · '+(POST_STATUS[x.status]||x.status)),
@@ -338,31 +409,28 @@ const decide=(d,accept)=>run(async()=>{await api(`/deals/${d.id}/decision`,'POST
 
 /* channels */
 function channelsScreen(){
-  const out=[heading(['Мои ',mark('каналы')],'Визитки и условия взаимного пиара.')];
+  const out=[heading('Мои каналы','Визитки и условия взаимного пиара.')];
   const list=h('div',{class:'stack'});
-  for(const c of S.channels){
-    const cv=cover(c,null,h('span',{class:'state'+(c.is_active?'':' off')},c.is_active?'в поиске':'пауза'));
-    list.append(h('article',{class:'panel ch dark-panel fade'},cv,
-      h('div',{class:'mini'},h('span',{},h('b',{},fmt(c.subs_count)),' подписчиков'),'·',h('span',{},'порог ',h('b',{},fmt(c.min_subs))),'·',h('span',{},h('b',{},c.vp_duration_hours+' ч'))),
-      tiles(c.tags),quote(c),btn('Настроить визитку','line block',()=>openEdit(c.id))));
-  }
+  for(const c of S.channels)list.append(businessCard(c,{cls:'fade',
+    status:[statusPill(c.is_active,'в поиске','пауза'),c.auto?h('span',{class:'badge'},'автопилот'):null],
+    footer:btn('Настроить визитку','line block',()=>openEdit(c.id))}));
   list.append(h('button',{class:'add-tile',onclick:openAdd},raw(I.plus),'Добавить канал',h('small',{},'без выхода из приложения')));
   if(S.me.admin_available)list.append(adminBox());
   return [...out,list];
 }
 function adminBox(){
   const on=!!S.me.admin_mode;
-  return h('div',{class:'admin-box'},h('div',{},h('b',{},'Админ-режим'),h('small',{},'Не фильтровать каналы по владельцу: ваши собственные каналы матчатся друг с другом — для проверки механики одним аккаунтом.')),
-    h('button',{class:'switch'+(on?' on':''),role:'switch','aria-checked':on,'aria-label':'Админ-режим',onclick:()=>run(async()=>{
+  return h('div',{class:'glass card admin-box'},h('div',{},h('b',{},'Админ-режим'),h('small',{},'Не фильтровать каналы по владельцу: ваши собственные каналы матчатся друг с другом — для проверки механики одним аккаунтом.')),
+    h('button',{class:'switch'+(on?' on':''),role:'switch','aria-checked':String(on),'aria-label':'Админ-режим',onclick:()=>run(async()=>{
       await api('/admin_mode','POST',{enabled:!on});toast(!on?'Админ-режим включён':'Админ-режим выключен');await load()})}));
 }
 const openAdd=()=>{S.view={name:'add'};render()};
 const openEdit=id=>{S.view={name:'edit',id};render()};
 
-function fieldBlock(label,input,hint){return h('div',{class:'field'},h("label",{},label),input,hint&&h('small',{},hint))}
+function fieldBlock(label,control,hint){return h('div',{class:'field'},h('label',{},label),control,hint&&h('small',{},hint))}
 function input(type,value,props){return h('input',{type,value:value??'',autocomplete:'off',...props})}
 function durationPicker(value){
-  let v=value;const wrap=h('div',{class:'seg',style:'margin:0'});
+  let v=value;const wrap=h('div',{class:'seg flat'});
   const paint=()=>wrap.replaceChildren(...[12,24].map(x=>h('button',{type:'button',class:x===v?'on':'',onclick:()=>{v=x;paint()}},x+' часов')));
   paint();wrap.value=()=>v;return wrap;
 }
@@ -380,7 +448,7 @@ function addScreen(){
   const bot=S.me.bot?'@'+S.me.bot:'бота';
   const submit=h('button',{type:'submit',class:'btn lime block'},'Проверить и добавить');
   const form=h('form',{class:'fade'},
-    h('div',{class:'steps'},h('div',{},h('b',{},'1'),h('span',{},'Добавьте '+bot+' в администраторы канала с правами «публикация» и «удаление сообщений».')),
+    h('div',{class:'glass card steps'},h('div',{},h('b',{},'1'),h('span',{},'Добавьте '+bot+' в администраторы канала с правами «публикация» и «удаление сообщений».')),
       h('div',{},h('b',{},'2'),h('span',{},'Скопируйте ссылку на ваш РТ-пост (одиночное сообщение): «Копировать ссылку» на посте.')),
       h('div',{},h('b',{},'3'),h('span',{},'Вставьте её сюда — канал определится по ссылке.'))),
     fieldBlock('Ссылка на РТ-пост',link,'Канал и пост проверятся автоматически.'),...nodes,submit,
@@ -388,26 +456,26 @@ function addScreen(){
   form.onsubmit=ev=>{ev.preventDefault();submit.disabled=true;submit.textContent='Проверяю канал…';
     run(async()=>{try{await api('/channels','POST',{post_link:link.value,tags:f.tags.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value()});
       toast('Канал добавлен');S.view=null;S.tab='channels';await load()}finally{submit.disabled=false;submit.textContent='Проверить и добавить'}})};
-  return h('div',{},heading(['Новый ',mark('канал')],'Всё делается здесь — в чат возвращаться не нужно.'),form);
+  return h('div',{},heading('Новый канал','Всё делается здесь — в чат возвращаться не нужно.'),form);
 }
 function editScreen(c){
   if(!c){S.view=null;return h('div')}
   const {f,nodes}=rulesFields(c);
   const interval=input('number',c.post_interval_minutes,{required:true,min:1,max:1440,step:1,inputmode:'numeric'});
   const link=input('url',null,{placeholder:'https://t.me/'+(c.username||'канал')+'/456',inputmode:'url'});
-  const active=h('button',{type:'button',class:'switch'+(c.is_active?' on':''),role:'switch','aria-checked':c.is_active});
-  let on=c.is_active;active.onclick=()=>{on=!on;active.classList.toggle('on',on);active.setAttribute('aria-checked',on)};
+  let on=c.is_active;
+  const active=h('button',{type:'button',class:'switch'+(on?' on':''),role:'switch','aria-checked':String(on),onclick:()=>{on=!on;active.classList.toggle('on',on);active.setAttribute('aria-checked',String(on))}});
   const save=h('button',{type:'submit',class:'btn lime block'},'Сохранить');
   const form=h('form',{class:'fade'},
-    h('div',{class:'paper'},cover(c),h('div',{class:'inner'},quote(c))),
     fieldBlock('Заменить РТ-пост (ссылка)',link,'Оставьте пустым, чтобы не менять. Пост — из этого же канала.'),
     ...nodes,fieldBlock('Интервал между публикациями, мин',interval),
-    h('div',{class:'admin-box'},h('div',{},h('b',{},'Участвую в поиске'),h('small',{},'Выключите, чтобы поставить визитку на паузу.')),active),
-    save,btn('Назад','line block',()=>{S.view=null;render()}));
+    h('div',{class:'glass card admin-box'},h('div',{},h('b',{},'Участвую в поиске'),h('small',{},'Выключите, чтобы поставить визитку на паузу.')),active),
+    save,btn('Назад','line block',()=>{S.view=null;render()}),
+    h('div',{class:'cap preview-cap'},'Так визитку видят другие'),businessCard(c));
   form.onsubmit=ev=>{ev.preventDefault();save.disabled=true;
     run(async()=>{try{await api('/channels/'+c.id,'PUT',{tags:f.tags.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),interval:Number(interval.value),active:on,post_link:link.value});
       toast('Сохранено');S.view=null;await load()}finally{save.disabled=false}})};
-  return h('div',{},heading(['Визитка ',mark('канала')],c.title),form);
+  return h('div',{},heading('Визитка канала',c.title),form);
 }
 
 /* ---------- boot ---------- */

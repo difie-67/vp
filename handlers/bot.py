@@ -189,8 +189,8 @@ async def inbox(m:Message,db:Database,config:Config):
 @router.callback_query(F.data.regexp(r'^decision:\d+:(yes|no)$'))
 async def decision(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     _,did,action=q.data.split(':')
-    try: a,b,accepted=await db.decide(q.from_user.id,int(did),action=='yes',await admin_on(db,config,q.from_user.id))
+    try: a,b,accepted,auto=await db.decide(q.from_user.id,int(did),action=='yes',await admin_on(db,config,q.from_user.id))
     except DomainError as e: return await q.answer(str(e),show_alert=True)
     await q.answer('ВП принят' if accepted else 'Отклонено')
     await q.message.edit_reply_markup(reply_markup=None)
-    await send_decision(bot,a,b,accepted)
+    await send_decision(bot,a,b,accepted,auto)
