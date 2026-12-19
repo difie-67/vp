@@ -30,7 +30,9 @@ async def webhook(r):
         update=Update.model_validate(await r.json(),context={'bot':r.app['bot']})
     except (ValueError,TypeError):
         raise web.HTTPBadRequest()
-    await r.app['dp'].feed_update(r.app['bot'],update)
+    await r.app['dp'].feed_update(
+        r.app['bot'], update, config=config, db=r.app['db']
+    )
     return web.Response(text='ok')
 
 async def startup(app):
@@ -78,3 +80,4 @@ def build(config):
 if __name__=='__main__':
     config=Config.load()
     web.run_app(build(config),host='0.0.0.0',port=config.port)
+
