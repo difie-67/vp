@@ -30,7 +30,8 @@ class Database:
         return row
 
     async def channels(self,user):
-        return await self.pool.fetch('SELECT * FROM channels WHERE owner_id=$1 ORDER BY id',user)
+        return await self.pool.fetch('''SELECT c.*,coalesce(a.enabled,false) AS auto_enabled FROM channels c
+            LEFT JOIN autopilot a ON a.channel_id=c.id WHERE c.owner_id=$1 ORDER BY c.id''',user)
 
     async def admin_mode(self,user):
         return bool(await self.pool.fetchval('SELECT admin_mode FROM user_prefs WHERE user_id=$1',user))
@@ -120,7 +121,7 @@ class Database:
                 WHERE s.from_channel_id=$1 AND s.action='dislike' AND b.is_active ORDER BY s.created_at DESC LIMIT 80''',cid)
             return [b for b in rows if await self.eligible(c,a,b,ignore_swipe=True,admin=admin)][:40]
 
-    async def swipe(self,user,cid,target,action,admin=False,revive=False):
+    async def swipe(self,user,cid,target,action,admin=False,revive=False,auto=False):
         if action not in ('like','dislike','ban'):
             raise DomainError('Неизвестное действие.')
         async with self.pool.acquire() as c,c.transaction():
@@ -137,7 +138,7 @@ class Database:
             await c.execute('''INSERT INTO swipes(from_channel_id,to_channel_id,action) VALUES($1,$2,$3)
                 ON CONFLICT(from_channel_id,to_channel_id) DO UPDATE SET action=EXCLUDED.action,created_at=now()''',cid,target,action)
             if action=='like':
-                d=await c.fetchrow('INSERT INTO vp_deals(channel_a_id,channel_b_id) VALUES($1,$2) RETURNING *',cid,target)
+                d=await c.fetchrow('INSERT INTO vp_deals(channel_a_id,channel_b_id,auto) VALUES($1,$2,$3) RETURNING *',cid,target,auto)
                 return d,a,b
             return None
 
@@ -150,7 +151,21 @@ class Database:
             FROM vp_deals d JOIN channels a ON a.id=d.channel_a_id JOIN channels b ON b.id=d.channel_b_id
             WHERE a.owner_id=$1 OR b.owner_id=$1 ORDER BY d.created_at DESC LIMIT 100''',user)
 
+    async def queue_pair(self,c,did,a,b,base,a_spacing=None):
+        """Schedule both posts of a deal; A's post goes to B and B's post goes to A, each after its channel's queue."""
+        for target,source in ((a,b),(b,a)):
+            spacing=a_spacing if a_spacing and target['id']==a['id'] else None
+            last=await c.fetchval('''SELECT max(GREATEST(scheduled_publish_at,published_at))
+               FROM post_queue WHERE target_channel_id=$1 AND status<>'failed' ''',target['id'])
+            when=max(base,last+timedelta(minutes=spacing or target['post_interval_minutes'])) if last else base
+            await c.execute('''INSERT INTO post_queue(deal_id,target_channel_id,source_chat_id,source_message_id,
+                 duration_hours,scheduled_publish_at,spacing_minutes) VALUES($1,$2,$3,$4,$5,$6,$7)''',
+                 did,target['id'],source['promo_post_chat_id'],source['promo_post_message_id'],
+                 target['vp_duration_hours'],when,spacing)
+        await c.execute('UPDATE vp_deals SET queued_at=now() WHERE id=$1',did)
+
     async def decide(self,user,did,accept,admin=False):
+        """-> (a, b, accepted, auto). Autopilot deals wait for the initiator's slot instead of being queued now."""
         async with self.pool.acquire() as c,c.transaction():
             await c.execute('SELECT pg_advisory_xact_lock(81002)')
             d=await c.fetchrow('SELECT * FROM vp_deals WHERE id=$1 FOR UPDATE',did)
@@ -159,20 +174,42 @@ class Database:
             a=await c.fetchrow('SELECT * FROM channels WHERE id=$1',d['channel_a_id'])
             b=await self.owned(user,d['channel_b_id'],c)
             if not accept:
-                await c.execute("UPDATE vp_deals SET status='cancelled' WHERE id=$1",did)
-                return a,b,False
+                await c.execute("UPDATE vp_deals SET status='cancelled',decided_at=now() WHERE id=$1",did)
+                return a,b,False,d['auto']
             if not compatible(a,b,admin) or await c.fetchval('''SELECT EXISTS(SELECT 1 FROM swipes
                 WHERE action='ban' AND ((from_channel_id=$1 AND to_channel_id=$2) OR
                  (from_channel_id=$2 AND to_channel_id=$1)))''',a['id'],b['id']):
                 raise DomainError('Условия каналов изменились. Отклоните заявку.')
-            now=await c.fetchval('SELECT now()')
-            for target,source in ((a,b),(b,a)):
-                last=await c.fetchval('''SELECT max(GREATEST(scheduled_publish_at,published_at))
-                   FROM post_queue WHERE target_channel_id=$1 AND status<>'failed' ''',target['id'])
-                when=max(now,last+timedelta(minutes=target['post_interval_minutes'])) if last else now
-                await c.execute('''INSERT INTO post_queue(deal_id,target_channel_id,source_chat_id,source_message_id,
-                     duration_hours,scheduled_publish_at) VALUES($1,$2,$3,$4,$5,$6)''',
-                     did,target['id'],source['promo_post_chat_id'],source['promo_post_message_id'],
-                     target['vp_duration_hours'],when)
-            await c.execute("UPDATE vp_deals SET status='approved' WHERE id=$1",did)
-            return a,b,True
+            await c.execute("UPDATE vp_deals SET status='approved',decided_at=now() WHERE id=$1",did)
+            if not d['auto']:
+                await self.queue_pair(c,did,a,b,await c.fetchval('SELECT now()'))
+            return a,b,True,d['auto']
+
+    # ---------- autopilot ----------
+    async def autopilot(self,cid):
+        return await self.pool.fetchrow('SELECT * FROM autopilot WHERE channel_id=$1',cid)
+
+    async def save_autopilot(self,user,cid,enabled,weekdays,at,tz,quota,gap,next_run):
+        await self.owned(user,cid)
+        await self.pool.execute('''INSERT INTO autopilot(channel_id,enabled,weekdays,at_time,tz,quota,gap_minutes,next_run)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(channel_id) DO UPDATE SET enabled=EXCLUDED.enabled,
+            weekdays=EXCLUDED.weekdays,at_time=EXCLUDED.at_time,tz=EXCLUDED.tz,quota=EXCLUDED.quota,
+            gap_minutes=EXCLUDED.gap_minutes,next_run=EXCLUDED.next_run''',cid,enabled,weekdays,at,tz,quota,gap,next_run)
+
+    async def auto_deals(self,cid):
+        """Autopilot deals of a channel still in play: waiting for an answer or accepted and waiting for the slot."""
+        return await self.pool.fetch('''SELECT d.id AS deal_id,d.status,b.* FROM vp_deals d JOIN channels b ON b.id=d.channel_b_id
+            WHERE d.auto AND d.channel_a_id=$1 AND (d.status='pending' OR (d.status='approved' AND d.queued_at IS NULL))
+            ORDER BY d.decided_at NULLS LAST,d.id''',cid)
+
+    async def release_auto(self,cid,slot,gap):
+        """Slot time: queue every accepted autopilot deal, partners' posts go out `gap` minutes apart."""
+        async with self.pool.acquire() as c,c.transaction():
+            await c.execute('SELECT pg_advisory_xact_lock(81002)')
+            a=await c.fetchrow('SELECT * FROM channels WHERE id=$1',cid)
+            deals=await c.fetch('''SELECT * FROM vp_deals WHERE auto AND channel_a_id=$1 AND status='approved'
+                AND queued_at IS NULL ORDER BY decided_at,id FOR UPDATE''',cid)
+            for k,d in enumerate(deals):
+                b=await c.fetchrow('SELECT * FROM channels WHERE id=$1',d['channel_b_id'])
+                await self.queue_pair(c,d['id'],a,b,slot+timedelta(minutes=k*gap),gap)
+            return [d['channel_b_id'] for d in deals]

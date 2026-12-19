@@ -10,6 +10,9 @@ from database import DomainError
 from auth import validate_init_data
 from matching import parse_words
 from linkpreview import fetch_image
+from datetime import time as dtime
+from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
+from autopilot import next_slot
 from telegram_service import send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
 from aiogram.exceptions import TelegramAPIError,TelegramBadRequest
 
@@ -29,7 +32,8 @@ def public(ch,user=None):
     d.update(rt_url=post_url(ch),rt_text=ch['promo_text'] or '',rt_media=ch['promo_media'],
              rt_entities=json.loads(ents) if isinstance(ents,str) else (ents or []),rt_synced=ents is not None,
              photo=hashlib.md5(pic.encode()).hexdigest()[:10] if pic else None,
-             own=user is not None and ch['owner_id']==user)
+             own=user is not None and ch['owner_id']==user,
+             auto='auto_enabled' in ch.keys() and bool(ch['auto_enabled']))
     return d
 
 async def admin_flag(r):
@@ -151,6 +155,43 @@ async def emoji(r):
         while len(EMOJI)>500: EMOJI.pop(next(iter(EMOJI)))
     return response({x:EMOJI[x] for x in ids if x in EMOJI})
 
+def autopilot_view(ap):
+    return {'enabled':ap['enabled'],'weekdays':list(ap['weekdays']),'time':ap['at_time'].strftime('%H:%M'),'tz':ap['tz'],
+            'quota':ap['quota'],'gap':ap['gap_minutes'],'next_run':ap['next_run']}
+
+async def get_autopilot(r):
+    db,cid=r.app['db'],int(r.match_info['cid'])
+    await db.owned(r['user'],cid)
+    ap=await db.autopilot(cid)
+    view=autopilot_view(ap) if ap else {'enabled':False,'weekdays':[3],'time':'17:00','tz':None,'quota':5,'gap':30,'next_run':None}
+    deals=await db.auto_deals(cid)
+    view['ready']=[dict(public(x,r['user']),deal_id=x['deal_id']) for x in deals if x['status']=='approved']
+    view['waiting']=[dict(public(x,r['user']),deal_id=x['deal_id']) for x in deals if x['status']=='pending']
+    return response(view)
+
+async def put_autopilot(r):
+    d=await r.json()
+    db,cid=r.app['db'],int(r.match_info['cid'])
+    weekdays=sorted({int(x) for x in d['weekdays']})
+    hh,mm=(int(x) for x in str(d['time']).split(':'))
+    quota,gap,enabled=int(d['quota']),int(d['gap']),d['enabled']
+    try:
+        ZoneInfo(d['tz'])
+    except (ZoneInfoNotFoundError,ValueError,TypeError):
+        raise ValueError()
+    if not weekdays or not all(0<=x<=6 for x in weekdays) or not 1<=quota<=50 or not 1<=gap<=1440 or type(enabled) is not bool:
+        raise ValueError()
+    at=dtime(hh,mm)
+    now=await db.pool.fetchval('SELECT now()')
+    before=await db.autopilot(cid)
+    await db.save_autopilot(r['user'],cid,enabled,weekdays,at,d['tz'],quota,gap,next_slot(weekdays,at,d['tz'],now) if enabled else None)
+    if before and before['enabled'] and not enabled:
+        await db.release_auto(cid,now,gap)   # switched to manual: accepted partners go out right away
+    if enabled:
+        task=asyncio.create_task(r.app['autopilot'].tick(cid))   # start searching right now, not at the slot
+        r.app['bg'].add(task);task.add_done_callback(r.app['bg'].discard)
+    return await get_autopilot(r)
+
 async def history(r):
     rows=await r.app['db'].history(r['user'],int(r.match_info['cid']),await admin_flag(r))
     return response([public(x,r['user']) for x in rows])
@@ -169,7 +210,7 @@ async def deals(r):
         incoming=d['b_owner']==r['user']
         item={k:d[k] for k in ('id','status','a_title','b_title','a_duration','b_duration','created_at')}
         # partner = the other side of the deal; for incoming requests it is the candidate (channel A)
-        item.update(incoming=incoming,partner=public(chans[d['channel_a_id' if incoming else 'channel_b_id']],r['user']),
+        item.update(auto=d['auto'],queued=d['queued_at'] is not None,incoming=incoming,partner=public(chans[d['channel_a_id' if incoming else 'channel_b_id']],r['user']),
                     mine=public(chans[d['channel_b_id' if incoming else 'channel_a_id']],r['user']),posts=posts.get(d['id'],[]))
         results.append(item)
     return response(results)
@@ -177,8 +218,8 @@ async def deals(r):
 async def decision(r):
     data=await r.json()
     if type(data['accept']) is not bool: raise ValueError()
-    a,b,accepted=await r.app['db'].decide(r['user'],int(r.match_info['did']),data['accept'],await admin_flag(r))
-    await send_decision(r.app['bot'],a,b,accepted)
+    a,b,accepted,auto=await r.app['db'].decide(r['user'],int(r.match_info['did']),data['accept'],await admin_flag(r))
+    await send_decision(r.app['bot'],a,b,accepted,auto)
     return response({'ok':True})
 
 async def settings(r):
@@ -214,6 +255,8 @@ def routes(app):
     app.router.add_get('/api/channels/{cid}/photo',photo)
     app.router.add_get('/api/channels/{cid}/history',history)
     app.router.add_post('/api/emoji',emoji)
+    app.router.add_get('/api/channels/{cid}/autopilot',get_autopilot)
+    app.router.add_put('/api/channels/{cid}/autopilot',put_autopilot)
     app.router.add_post('/api/channels/{cid}/swipe',swipe)
     app.router.add_put('/api/channels/{cid}',settings)
     app.router.add_get('/api/deals',deals)

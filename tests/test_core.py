@@ -89,3 +89,15 @@ class Ssrf(unittest.TestCase):
         self.assertTrue(allowed('https://telegra.ph/file/a.jpg'))
         for bad in ('http://127.0.0.1/a','http://10.0.0.5/','http://169.254.169.254/latest','file:///etc/passwd','https://example.com:8080/','http://[::1]/'):
             self.assertFalse(allowed(bad),bad)
+
+class Slots(unittest.TestCase):
+    def test_next_thursday(self):
+        from datetime import datetime,time,timezone
+        from autopilot import next_slot
+        friday=datetime(2026,12,18,10,0,tzinfo=timezone.utc)          # Fri
+        slot=next_slot([3],time(17,0),'Europe/Moscow',friday)
+        self.assertEqual((slot.weekday(),slot.hour),(3,17));self.assertEqual(slot.astimezone(timezone.utc).hour,14)
+        self.assertEqual(slot.date().isoformat(),'2026-12-24')
+        same_day_before=datetime(2026,12,24,13,0,tzinfo=timezone.utc)
+        self.assertEqual(next_slot([3],time(17,0),'Europe/Moscow',same_day_before).date().isoformat(),'2026-12-24')
+        self.assertEqual(next_slot([3],time(17,0),'Europe/Moscow',slot).date().isoformat(),'2026-12-31')

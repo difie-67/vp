@@ -58,3 +58,18 @@ CREATE TABLE IF NOT EXISTS post_queue (
 );
 CREATE INDEX IF NOT EXISTS queue_publish ON post_queue(scheduled_publish_at) WHERE status='waiting_publish';
 CREATE INDEX IF NOT EXISTS queue_delete ON post_queue(scheduled_delete_at) WHERE status='published';
+ALTER TABLE vp_deals ADD COLUMN IF NOT EXISTS auto BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE vp_deals ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;
+ALTER TABLE vp_deals ADD COLUMN IF NOT EXISTS queued_at TIMESTAMPTZ;
+ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS spacing_minutes INTEGER;
+CREATE TABLE IF NOT EXISTS autopilot (
+ channel_id BIGINT PRIMARY KEY REFERENCES channels(id),
+ enabled BOOLEAN NOT NULL DEFAULT false,
+ weekdays SMALLINT[] NOT NULL DEFAULT '{3}',
+ at_time TIME NOT NULL DEFAULT '17:00',
+ tz TEXT NOT NULL DEFAULT 'Europe/Moscow',
+ quota INTEGER NOT NULL DEFAULT 5 CHECK(quota BETWEEN 1 AND 50),
+ gap_minutes INTEGER NOT NULL DEFAULT 30 CHECK(gap_minutes BETWEEN 1 AND 1440),
+ next_run TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS deals_auto ON vp_deals(channel_a_id) WHERE auto;

@@ -126,3 +126,47 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         row=await self.db.pool.fetchrow('SELECT promo_entities,promo_link FROM channels WHERE id=$1',self.a)
         import json
         self.assertEqual(json.loads(row['promo_entities'])[0]['type'],'bold');self.assertEqual(row['promo_link'],'https://t.example/p')
+
+    async def test_autopilot_cycle(self):
+        from autopilot import Autopilot
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from datetime import time
+        c=await self.db.register(30,-100789,'C','c',120,['art'],[],0,12,3)
+        d=await self.db.register(40,-100790,'D','d',120,['art'],[],0,12,4)
+        await self.db.save_autopilot(10,self.a,True,[3],time(17,0),'Europe/Moscow',2,20,None)
+        bot=SimpleNamespace(send_message=AsyncMock())
+        ap=Autopilot(self.db,bot,'https://x/?tab=deals')
+        await ap.tick()
+        deals=await self.db.pool.fetch('SELECT * FROM vp_deals ORDER BY id')
+        self.assertEqual([(x['channel_b_id'],x['auto']) for x in deals],[(self.b,True),(c,True)])   # quota 2, best two
+        await ap.tick()
+        self.assertEqual(await self.db.pool.fetchval('SELECT count(*) FROM vp_deals'),2)            # no extra requests
+        await self.db.decide(30,deals[1]['id'],True)                                               # C accepts: waits for slot
+        self.assertEqual(await self.db.pool.fetchval('SELECT count(*) FROM post_queue'),0)
+        await self.db.decide(20,deals[0]['id'],False)                                              # B declines -> D gets asked
+        await ap.tick()
+        self.assertEqual(await self.db.pool.fetchval('SELECT channel_b_id FROM vp_deals WHERE id>2'),d)
+        await self.db.decide(40,(await self.db.pool.fetchval('SELECT id FROM vp_deals WHERE channel_b_id=$1',d)),True)
+        await self.db.pool.execute("UPDATE autopilot SET next_run=now()-interval '1 minute'")       # slot reached
+        await ap.tick()
+        q=await self.db.pool.fetch('SELECT * FROM post_queue WHERE target_channel_id=$1 ORDER BY scheduled_publish_at',self.a)
+        self.assertEqual(len(q),2)
+        self.assertEqual(int((q[1]['scheduled_publish_at']-q[0]['scheduled_publish_at']).total_seconds()),20*60)
+        self.assertEqual(q[0]['spacing_minutes'],20)
+        self.assertTrue(any('норма выполнена' in str(x.args) for x in bot.send_message.await_args_list))
+        self.assertIsNotNone(await self.db.pool.fetchval('SELECT next_run FROM autopilot'))
+    async def test_autopilot_short_quota_report(self):
+        from autopilot import Autopilot
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from datetime import time
+        await self.db.save_autopilot(10,self.a,True,[0,1,2,3,4,5,6],time(9,0),'UTC',5,10,None)
+        bot=SimpleNamespace(send_message=AsyncMock())
+        ap=Autopilot(self.db,bot)
+        await ap.tick()
+        await self.db.decide(20,await self.db.pool.fetchval('SELECT id FROM vp_deals'),True)
+        await self.db.pool.execute("UPDATE autopilot SET next_run=now()-interval '1 minute'")
+        await ap.tick()
+        self.assertTrue(any('набралось 1' in str(x.args) for x in bot.send_message.await_args_list))
+        self.assertEqual(await self.db.pool.fetchval('SELECT count(*) FROM post_queue'),2)
