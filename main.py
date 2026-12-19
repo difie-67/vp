@@ -10,6 +10,7 @@ from config import Config
 from database import Database
 from handlers.bot import router
 from scheduler import Worker
+from telegram_service import backfill_previews
 from web import api_auth,routes
 
 logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(name)s: %(message)s')
@@ -52,13 +53,15 @@ async def startup(app):
     scheduler.start()
     app['scheduler']=scheduler
     app['startup_tick']=asyncio.create_task(worker.tick())
+    app['backfill']=asyncio.create_task(backfill_previews(db,bot))
 
 async def cleanup(app):
     if 'scheduler' in app:
         app['scheduler'].shutdown(wait=False)
-    if 'startup_tick' in app:
-        app['startup_tick'].cancel()
-        await asyncio.gather(app['startup_tick'],return_exceptions=True)
+    for name in ('startup_tick','backfill'):
+        if name in app:
+            app[name].cancel()
+            await asyncio.gather(app[name],return_exceptions=True)
     await app['dp'].storage.close()
     await app['bot'].session.close()
     if 'db' in app: await app['db'].pool.close()

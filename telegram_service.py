@@ -72,8 +72,26 @@ def extract_promo(m):
     else:
         media=m.video or m.animation or m.document
         thumb=getattr(media,'thumbnail',None) if media else None
-    return {'text':(m.text or m.caption or '')[:4096] or None,'media':m.content_type,
-            'photo_id':thumb.file_id if thumb else None}
+    text=m.text or m.caption or ''
+    ents=[e.model_dump(mode='json',exclude_none=True) for e in (m.entities or m.caption_entities or [])]
+    return {'text':text[:4096] or None,'media':m.content_type,'photo_id':thumb.file_id if thumb else None,
+            'entities':[e for e in ents if e['offset']+e['length']<=len(text.encode('utf-16-le'))//2 and e['offset']<4096],
+            'link':preview_link(m,text,ents)}
+
+def preview_link(m,text,ents):
+    """The URL Telegram builds a link-preview banner from (often a hidden link used as a cover picture)."""
+    lpo=getattr(m,'link_preview_options',None)
+    if lpo and lpo.is_disabled:
+        return None
+    if lpo and lpo.url:
+        return lpo.url[:1000]
+    u16=text.encode('utf-16-le')
+    for e in ents:
+        if e['type']=='text_link':
+            return e['url'][:1000]
+        if e['type']=='url':
+            return u16[e['offset']*2:(e['offset']+e['length'])*2].decode('utf-16-le')[:1000]
+    return None
 
 async def fetch_promo(bot,user,chat_id,message_id):
     """Read a channel post through a short-lived forward into the owner's own chat."""
@@ -100,3 +118,17 @@ async def send_request(bot,result,app_url=None):
 async def send_decision(bot,a,b,accepted):
     status='принят. Публикации добавлены в очередь.' if accepted else 'отклонён.'
     await notify(bot,a['owner_id'],f"ВП с «{b['title']}» {status}")
+
+async def backfill_previews(db,bot,pause=0.6):
+    """Channels registered before previews existed: read their RT post once more."""
+    import asyncio
+    rows=await db.pool.fetch('SELECT id,owner_id,tg_channel_id,promo_post_message_id FROM channels WHERE promo_entities IS NULL ORDER BY id')
+    for ch in rows:
+        try:
+            promo=await fetch_promo(bot,ch['owner_id'],ch['tg_channel_id'],ch['promo_post_message_id'])
+            await db.store_promo(ch['id'],ch['promo_post_message_id'],promo)
+        except (DomainError,TelegramAPIError) as e:
+            log.warning('Preview backfill failed for channel %s: %s',ch['id'],e)
+        except Exception:
+            log.exception('Preview backfill crashed for channel %s',ch['id'])
+        await asyncio.sleep(pause)

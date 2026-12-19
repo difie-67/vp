@@ -15,7 +15,7 @@ def fake_bot(photo=True):
     def msg(mid):
         return NS(message_id=900+mid,media_group_id=None,content_type='photo' if photo else 'text',
                   photo=[NS(file_id='small'),NS(file_id=f'big{mid}')] if photo else None,video=None,animation=None,document=None,
-                  text=None if photo else 'plain post',caption='Привет, это РТ-пост' if photo else None)
+                  text=None if photo else 'plain post',caption='Привет, это РТ-пост' if photo else None,entities=None,caption_entities=None,link_preview_options=None)
     chat=lambda cid,name:NS(id=cid,type='channel',title=name,username=name.lower(),has_protected_content=False)
     chats={'@alpha':chat(-1001,'Alpha'),'@beta':chat(-1002,'Beta')}
     chats.update({c.id:c for c in list(chats.values())})
