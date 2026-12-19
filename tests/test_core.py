@@ -3,6 +3,9 @@ import hashlib,hmac,json
 from urllib.parse import urlencode
 from matching import compatible,parse_words
 from auth import validate_init_data
+from telegram_service import parse_post_link,post_url,extract_promo
+from database import DomainError
+from types import SimpleNamespace
 
 def payload(token,uid=123,timestamp=1000):
     d={'auth_date':str(timestamp),'user':json.dumps({'id':uid}), 'query_id':'x'}
@@ -39,3 +42,34 @@ class Match(unittest.TestCase):
         self.assertFalse(compatible(self.a,self.b))
     def test_parse(self):
         self.assertEqual(parse_words('#Арты, арты, ГЕНШИН'),['арты','геншин'])
+
+    def test_admin_same_owner(self):
+        self.b['owner_id']=1
+        self.assertTrue(compatible(self.a,self.b,True))
+        self.assertFalse(compatible(self.a,dict(self.a),True))  # the very same channel never matches
+
+class Links(unittest.TestCase):
+    def test_public(self):
+        self.assertEqual(parse_post_link('https://t.me/my_channel/42'),('@my_channel',42))
+        self.assertEqual(parse_post_link('t.me/my_channel/42?single'),('@my_channel',42))
+    def test_private(self):
+        self.assertEqual(parse_post_link('https://t.me/c/1234567890/7'),(-1001234567890,7))
+    def test_bad(self):
+        for bad in ('https://t.me/my_channel','https://example.com/a/1','hello','https://t.me/s/12345'):
+            with self.assertRaises(DomainError): parse_post_link(bad)
+    def test_url(self):
+        self.assertEqual(post_url(dict(username='abc',tg_channel_id=-1001,promo_post_message_id=5)),'https://t.me/abc/5')
+        self.assertEqual(post_url(dict(username=None,tg_channel_id=-1001234567890,promo_post_message_id=5)),'https://t.me/c/1234567890/5')
+
+class Promo(unittest.TestCase):
+    def msg(self,**kw):
+        base=dict(media_group_id=None,content_type='photo',photo=[SimpleNamespace(file_id='s'),SimpleNamespace(file_id='big')],
+                  video=None,animation=None,document=None,text=None,caption='hello')
+        return SimpleNamespace(**{**base,**kw})
+    def test_photo(self):
+        self.assertEqual(extract_promo(self.msg()),{'text':'hello','media':'photo','photo_id':'big'})
+    def test_video_thumbnail(self):
+        m=self.msg(content_type='video',photo=None,video=SimpleNamespace(thumbnail=SimpleNamespace(file_id='t')))
+        self.assertEqual(extract_promo(m)['photo_id'],'t')
+    def test_album(self):
+        with self.assertRaises(DomainError): extract_promo(self.msg(media_group_id='1'))

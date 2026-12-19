@@ -8,7 +8,7 @@ from database import Database,DomainError
 class Flow(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
-        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels RESTART IDENTITY CASCADE')
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs RESTART IDENTITY CASCADE')
         self.a=await self.db.register(10,-100123,'A','a',100,['art'],[],50,12,1)
         self.b=await self.db.register(20,-100456,'B','b',90,['art'],[],100,24,2)
     async def asyncTearDown(self):
@@ -87,3 +87,21 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.forward_message.await_count,0)
         self.assertEqual(await self.db.pool.fetchval("SELECT count(*) FROM post_queue WHERE status='failed'"),2)
         self.assertEqual(await self.db.pool.fetchval('SELECT status FROM vp_deals'),'cancelled')
+
+    async def test_admin_mode_same_owner(self):
+        c=await self.db.register(10,-100999,'C','c',100,['art'],[],0,12,3)
+        self.assertEqual([x['id'] for x in await self.db.candidates(10,self.a)],[self.b])
+        self.assertEqual([x['id'] for x in await self.db.candidates(10,self.a,True)],[self.b,c])
+        with self.assertRaises(DomainError): await self.db.swipe(10,self.a,c,'like')
+        d,_,_=await self.db.swipe(10,self.a,c,'like',True)
+        with self.assertRaises(DomainError): await self.db.decide(10,d['id'],True)
+        await self.db.decide(10,d['id'],True,True)
+        self.assertEqual(await self.db.pool.fetchval('SELECT count(*) FROM post_queue'),2)
+    async def test_admin_pref_and_promo(self):
+        self.assertFalse(await self.db.admin_mode(10))
+        await self.db.set_admin_mode(10,True)
+        self.assertTrue(await self.db.admin_mode(10))
+        await self.db.set_promo(10,self.a,77,{'text':'hi','media':'photo','photo_id':'f'})
+        row=await self.db.pool.fetchrow('SELECT * FROM channels WHERE id=$1',self.a)
+        self.assertEqual((row['promo_post_message_id'],row['promo_text'],row['promo_photo_id']),(77,'hi','f'))
+        with self.assertRaises(DomainError): await self.db.set_promo(20,self.a,78,{})

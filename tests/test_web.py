@@ -1,0 +1,92 @@
+"""API tests against a disposable PostgreSQL (TEST_DATABASE_URL) with a fake Telegram bot."""
+import io,os,unittest
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
+from aiohttp import web
+from aiohttp.test_utils import TestClient,TestServer
+from config import Config
+from database import Database
+from web import api_auth,routes
+from test_core import payload
+
+TOKEN='123:token'
+
+def fake_bot(photo=True):
+    def msg(mid):
+        return NS(message_id=900+mid,media_group_id=None,content_type='photo' if photo else 'text',
+                  photo=[NS(file_id='small'),NS(file_id=f'big{mid}')] if photo else None,video=None,animation=None,document=None,
+                  text=None if photo else 'plain post',caption='Привет, это РТ-пост' if photo else None)
+    chat=lambda cid,name:NS(id=cid,type='channel',title=name,username=name.lower(),has_protected_content=False)
+    chats={'@alpha':chat(-1001,'Alpha'),'@beta':chat(-1002,'Beta')}
+    chats.update({c.id:c for c in list(chats.values())})
+    member=lambda **k:NS(status='administrator',can_post_messages=True,can_delete_messages=True,**k)
+    return NS(id=1,get_chat=AsyncMock(side_effect=lambda ref:chats[ref]),get_chat_member=AsyncMock(side_effect=lambda *a:member()),
+              get_chat_member_count=AsyncMock(return_value=500),forward_message=AsyncMock(side_effect=lambda chat_id,from_chat_id,message_id:msg(message_id)),
+              delete_message=AsyncMock(),send_message=AsyncMock(),get_file=AsyncMock(return_value=NS(file_path='photos/f.jpg')),
+              download_file=AsyncMock(return_value=io.BytesIO(b'JPEGDATA')))
+
+@unittest.skipUnless(os.getenv('TEST_DATABASE_URL'),'set TEST_DATABASE_URL to a disposable database')
+class Api(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs RESTART IDENTITY CASCADE')
+        self.bot=fake_bot()
+        app=web.Application(middlewares=[api_auth])
+        app.update(config=Config(TOKEN,'x','https://x.example','s'*20,'forward',1,frozenset({42})),db=self.db,bot=self.bot,bot_username='vpbot')
+        routes(app)
+        self.client=TestClient(TestServer(app));await self.client.start_server()
+    async def asyncTearDown(self):
+        await self.client.close();await self.db.pool.close()
+    def h(self,uid):
+        import time
+        return {'X-Telegram-Init-Data':payload(TOKEN,uid,int(time.time()))}
+    async def call(self,uid,method,path,body=None):
+        r=await self.client.request(method,'/api'+path,json=body,headers=self.h(uid))
+        return r.status,(await r.json() if r.content_type=='application/json' else await r.read())
+    rules=dict(tags='арты',dni='',min_subs=0,duration=12)
+
+    async def test_add_channel_and_admin_flow(self):
+        st,res=await self.call(42,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
+        self.assertEqual(st,200,res)
+        st,res=await self.call(42,'POST','/channels',{**self.rules,'post_link':'t.me/beta/6'})
+        self.assertEqual(st,200,res)
+        self.bot.delete_message.assert_awaited()          # the probe forward is removed from the chat
+        st,chs=await self.call(42,'GET','/channels')
+        self.assertEqual([c['rt_url'] for c in chs],['https://t.me/alpha/5','https://t.me/beta/6'])
+        self.assertEqual(chs[0]['rt_text'],'Привет, это РТ-пост');self.assertTrue(chs[0]['photo'])
+        a,b=chs[0]['id'],chs[1]['id']
+        # normal mode: both channels belong to one owner -> no candidates, swipe refused
+        self.assertEqual((await self.call(42,'GET',f'/channels/{a}/candidates'))[1],[])
+        self.assertEqual((await self.call(42,'POST',f'/channels/{a}/swipe',{'target':b,'action':'like'}))[0],409)
+        # admin mode on
+        st,me=await self.call(42,'GET','/me');self.assertEqual((me['admin_available'],me['admin_mode'],me['bot']),(True,False,'vpbot'))
+        self.assertEqual((await self.call(42,'POST','/admin_mode',{'enabled':True}))[0],200)
+        st,cands=await self.call(42,'GET',f'/channels/{a}/candidates')
+        self.assertEqual([c['id'] for c in cands],[b]);self.assertTrue(cands[0]['own'])
+        self.assertEqual((await self.call(42,'POST',f'/channels/{a}/swipe',{'target':b,'action':'like'}))[0],200)
+        # notification carries the RT link as a button and text
+        args,kw=self.bot.send_message.await_args
+        self.assertIn('https://t.me/alpha/5',args[1]);self.assertIn('t.me/alpha/5',str(kw['reply_markup']))
+        st,deals=await self.call(42,'GET','/deals')
+        self.assertEqual((deals[0]['incoming'],deals[0]['partner']['id']),(True,a))
+        self.assertEqual((await self.call(42,'POST',f"/deals/{deals[0]['id']}/decision",{'accept':True}))[0],200)
+        self.assertEqual((await self.call(42,'GET','/deals'))[1][0]['status'],'approved')
+        st,pic=await self.call(42,'GET',f'/channels/{a}/photo');self.assertEqual(pic,b'JPEGDATA')
+
+    async def test_admin_mode_forbidden_for_others(self):
+        self.assertEqual((await self.call(7,'POST','/admin_mode',{'enabled':True}))[0],409)
+        self.assertFalse((await self.call(7,'GET','/me'))[1]['admin_available'])
+
+    async def test_bad_link_and_foreign_owner(self):
+        self.assertEqual((await self.call(42,'POST','/channels',{**self.rules,'post_link':'nope'}))[0],409)
+        await self.call(42,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
+        st,res=await self.call(7,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
+        self.assertEqual(st,409)
+    async def test_replace_promo(self):
+        st,res=await self.call(42,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
+        cid=res['id']
+        body={**self.rules,'interval':15,'active':True,'post_link':'https://t.me/alpha/9'}
+        self.assertEqual((await self.call(42,'PUT',f'/channels/{cid}',body))[0],200)
+        self.assertEqual((await self.call(42,'GET','/channels'))[1][0]['rt_url'],'https://t.me/alpha/9')
+        body['post_link']='https://t.me/beta/9'
+        self.assertEqual((await self.call(42,'PUT',f'/channels/{cid}',body))[0],409)

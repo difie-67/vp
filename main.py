@@ -40,7 +40,7 @@ async def startup(app):
     db=await Database.connect(config.database_url)
     app['db']=db
     bot=app['bot']
-    await bot.get_me()
+    app['bot_username']=(await bot.get_me()).username
     await bot.set_my_commands([BotCommand(command='start',description='Открыть меню'),
           BotCommand(command='add',description='Добавить канал'),BotCommand(command='cancel',description='Отменить действие')])
     await bot.set_webhook(config.public_url+'/webhook',secret_token=config.webhook_secret,

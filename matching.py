@@ -12,8 +12,8 @@ def blocked(words, channel):
     return any(re.search(r'(?<!\w)' + re.escape(normalize(w)) + r'(?!\w)', f)
                for w in words if normalize(w) for f in fields)
 
-def compatible(a, b):
-    return (a['id'] != b['id'] and a['owner_id'] != b['owner_id']
+def compatible(a, b, allow_same_owner=False):
+    return (a['id'] != b['id'] and (allow_same_owner or a['owner_id'] != b['owner_id'])
             and a['is_active'] and b['is_active']
             and a['subs_count'] >= b['min_subs'] and b['subs_count'] >= a['min_subs']
             and not blocked(a['dni_words'], b) and not blocked(b['dni_words'], a))

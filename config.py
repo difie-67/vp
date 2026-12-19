@@ -11,6 +11,7 @@ class Config:
     webhook_secret: str
     post_mode: str
     port: int
+    admin_ids: frozenset = frozenset()
 
     @classmethod
     def load(cls):
@@ -27,4 +28,8 @@ class Config:
             raise RuntimeError('PUBLIC_URL must be HTTPS; WEBHOOK_SECRET must be 16–256 safe characters')
         if mode not in ('forward', 'copy'):
             raise RuntimeError('POST_MODE must be forward or copy')
-        return cls(required('BOT_TOKEN'), required('DATABASE_URL'), url, secret, mode, int(os.getenv('PORT','10000')))
+        try:
+            admins = frozenset(int(x) for x in re.split(r'[,\s]+', os.getenv('ADMIN_IDS', '').strip()) if x)
+        except ValueError:
+            raise RuntimeError('ADMIN_IDS must be a comma-separated list of Telegram user ids')
+        return cls(required('BOT_TOKEN'), required('DATABASE_URL'), url, secret, mode, int(os.getenv('PORT','10000')), admins)
