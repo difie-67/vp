@@ -11,6 +11,13 @@ CREATE TABLE IF NOT EXISTS channels (
  promo_post_chat_id BIGINT NOT NULL, promo_post_message_id BIGINT NOT NULL,
  is_active BOOLEAN NOT NULL DEFAULT true
 );
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS promo_text TEXT;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS promo_media TEXT;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS promo_photo_id TEXT;
+CREATE TABLE IF NOT EXISTS user_prefs (
+ user_id BIGINT PRIMARY KEY,
+ admin_mode BOOLEAN NOT NULL DEFAULT false
+);
 CREATE INDEX IF NOT EXISTS channels_owner ON channels(owner_id);
 CREATE TABLE IF NOT EXISTS swipes (
  from_channel_id BIGINT REFERENCES channels(id),

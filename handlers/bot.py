@@ -2,11 +2,11 @@ from aiogram import Router,F,Bot
 from aiogram.filters import Command,CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State,StatesGroup
-from aiogram.types import Message,CallbackQuery,MessageOriginChannel,ReplyKeyboardMarkup,KeyboardButton,WebAppInfo
+from aiogram.types import Message,CallbackQuery,MessageOriginChannel,ReplyKeyboardMarkup,KeyboardButton,WebAppInfo,LinkPreviewOptions
 from aiogram.exceptions import TelegramAPIError
 from database import Database,DomainError
 from matching import parse_words
-from telegram_service import card,keyboard,inspect_channel,send_request,send_decision
+from telegram_service import card,keyboard,inspect_channel,send_request,send_decision,extract_promo,link_button,app_button,post_url
 from config import Config
 
 router=Router()
@@ -31,6 +31,18 @@ def menu(config):
 async def start(m:Message,state:FSMContext,config:Config):
     await state.clear()
     await m.answer('ВП / Match\nНайдите партнёров для взаимного пиара. Добавьте канал или откройте Mini App.',reply_markup=menu(config))
+
+async def admin_on(db,config,user):
+    return user in config.admin_ids and await db.admin_mode(user)
+
+@router.message(Command('admin'))
+async def admin(m:Message,db:Database,config:Config):
+    if m.from_user.id not in config.admin_ids:
+        return await m.answer('Команда недоступна.')
+    enabled=not await db.admin_mode(m.from_user.id)
+    await db.set_admin_mode(m.from_user.id,enabled)
+    await m.answer('Админ-режим включён: в поиске и заявках видны и ваши собственные каналы — удобно, чтобы проверить матчинг одним аккаунтом.'
+                   if enabled else 'Админ-режим выключен: каналы одного владельца снова не матчатся.')
 
 @router.message(Command('cancel'))
 async def cancel(m:Message,state:FSMContext,config:Config):
@@ -107,12 +119,11 @@ async def promo(m:Message,state:FSMContext,bot:Bot,db:Database,config:Config):
     origin=m.forward_origin
     if not isinstance(origin,MessageOriginChannel) or origin.chat.id!=d['chat_id'] or m.media_group_id:
         return await m.answer('Нужен одиночный РТ-пост из регистрируемого канала.')
-    if m.content_type not in ('text','photo','video','animation','document','audio','voice','sticker'):
-        return await m.answer('Выберите текстовый или обычный медиа-пост.')
     try:
+        preview=extract_promo(m)
         chat,count=await inspect_channel(bot,d['chat_id'],m.from_user.id)
         await db.register(m.from_user.id,chat.id,chat.title,chat.username,count,d['tags'],d['dni'],
-                          d['min_subs'],d['duration'],origin.message_id)
+                          d['min_subs'],d['duration'],origin.message_id,promo=preview)
     except (TelegramAPIError,DomainError) as e:
         return await m.answer(str(e) if isinstance(e,DomainError) else 'Проверьте права на канал и повторите.')
     await state.clear()
@@ -124,47 +135,61 @@ async def my_channels(m:Message,db:Database):
     if not rows: return await m.answer('Сначала добавьте канал.')
     for ch in rows:
         await m.answer(card(ch)+ ('\nАктивен' if ch['is_active'] else '\nНа паузе'),
-            reply_markup=keyboard([('🔍 Искать ВП',f"search:{ch['id']}")]))
+            reply_markup=keyboard([('🔍 Искать ВП',f"search:{ch['id']}")],[link_button('Открыть РТ-пост',post_url(ch))]),
+            link_preview_options=LinkPreviewOptions(is_disabled=True))
 
-async def show_candidate(m,user,cid,db):
-    rows=await db.candidates(user,cid)
+async def show_candidate(m,user,cid,db,admin=False):
+    rows=await db.candidates(user,cid,admin)
     if not rows: return await m.answer('Подходящих каналов пока нет.')
     b=rows[0]
-    await m.answer(card(b),reply_markup=keyboard(
+    markup=keyboard(
         [('❤️ Предложить ВП',f"swipe:{cid}:{b['id']}:like")],
-        [('👎 Пропустить',f"swipe:{cid}:{b['id']}:dislike"),('🚫 В ЧС',f"swipe:{cid}:{b['id']}:ban")]))
+        [('👎 Пропустить',f"swipe:{cid}:{b['id']}:dislike"),('🚫 В ЧС',f"swipe:{cid}:{b['id']}:ban")],
+        [link_button('Открыть РТ-пост',post_url(b))])
+    if b['promo_photo_id']:
+        # визитка с картинкой РТ-поста
+        return await m.answer_photo(b['promo_photo_id'],caption=card(b)[:1000],reply_markup=markup)
+    await m.answer(card(b),reply_markup=markup,link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 @router.callback_query(F.data.regexp(r'^search:\d+$'))
-async def search(q:CallbackQuery,db:Database):
-    try: await show_candidate(q.message,q.from_user.id,int(q.data.split(':')[1]),db)
+async def search(q:CallbackQuery,db:Database,config:Config):
+    try: await show_candidate(q.message,q.from_user.id,int(q.data.split(':')[1]),db,await admin_on(db,config,q.from_user.id))
     except DomainError as e: return await q.answer(str(e),show_alert=True)
     await q.answer()
 
 @router.callback_query(F.data.regexp(r'^swipe:\d+:\d+:(like|dislike|ban)$'))
-async def swipe(q:CallbackQuery,db:Database,bot:Bot):
+async def swipe(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     _,cid,target,action=q.data.split(':')
-    try: result=await db.swipe(q.from_user.id,int(cid),int(target),action)
+    admin=await admin_on(db,config,q.from_user.id)
+    try: result=await db.swipe(q.from_user.id,int(cid),int(target),action,admin)
     except DomainError as e: return await q.answer(str(e),show_alert=True)
     await q.answer('Заявка отправлена' if result else 'Сохранено')
     await q.message.edit_reply_markup(reply_markup=None)
-    await send_request(bot,result)
-    await show_candidate(q.message,q.from_user.id,int(cid),db)
+    await send_request(bot,result,config.public_url+'/?tab=deals')
+    await show_candidate(q.message,q.from_user.id,int(cid),db,admin)
+
+def partner_ch(d):
+    return dict(username=d['a_username'],tg_channel_id=d['a_tg'],promo_post_message_id=d['a_promo_mid'])
 
 @router.message(F.text=='Заявки')
-async def inbox(m:Message,db:Database):
+async def inbox(m:Message,db:Database,config:Config):
     rows=await db.deals(m.from_user.id)
     if not rows: return await m.answer('Заявок пока нет.')
     for d in rows[:20]:
-        markup=None
+        buttons=[]
         if d['status']=='pending' and d['b_owner']==m.from_user.id:
-            markup=keyboard([('✅ Принять',f"decision:{d['id']}:yes"),('❌ Отклонить',f"decision:{d['id']}:no")])
+            buttons.append([('✅ Принять',f"decision:{d['id']}:yes"),('❌ Отклонить',f"decision:{d['id']}:no")])
+        buttons.append([link_button('Открыть РТ-пост',post_url(partner_ch(d)))])
+        buttons.append([app_button('Открыть в приложении',config.public_url+'/?tab=deals')])
         await m.answer(f"#{d['id']} · {d['a_title']} ↔ {d['b_title']}\n{d['status']}\n"
-          f"Условия: {d['a_title']} — {d['a_duration']} ч, {d['b_title']} — {d['b_duration']} ч",reply_markup=markup)
+          f"Условия: {d['a_title']} — {d['a_duration']} ч, {d['b_title']} — {d['b_duration']} ч\n"
+          f"РТ-пост: {post_url(partner_ch(d))}",reply_markup=keyboard(*buttons),
+          link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 @router.callback_query(F.data.regexp(r'^decision:\d+:(yes|no)$'))
-async def decision(q:CallbackQuery,db:Database,bot:Bot):
+async def decision(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     _,did,action=q.data.split(':')
-    try: a,b,accepted=await db.decide(q.from_user.id,int(did),action=='yes')
+    try: a,b,accepted=await db.decide(q.from_user.id,int(did),action=='yes',await admin_on(db,config,q.from_user.id))
     except DomainError as e: return await q.answer(str(e),show_alert=True)
     await q.answer('ВП принят' if accepted else 'Отклонено')
     await q.message.edit_reply_markup(reply_markup=None)

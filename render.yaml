@@ -19,3 +19,5 @@ services:
         generateValue: true
       - key: POST_MODE
         value: forward
+      - key: ADMIN_IDS
+        sync: false
