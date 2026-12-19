@@ -105,3 +105,24 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         row=await self.db.pool.fetchrow('SELECT * FROM channels WHERE id=$1',self.a)
         self.assertEqual((row['promo_post_message_id'],row['promo_text'],row['promo_photo_id']),(77,'hi','f'))
         with self.assertRaises(DomainError): await self.db.set_promo(20,self.a,78,{})
+
+    async def test_history_and_revive(self):
+        await self.db.swipe(10,self.a,self.b,'dislike')
+        self.assertEqual(await self.db.candidates(10,self.a),[])
+        self.assertEqual([x['id'] for x in await self.db.history(10,self.a)],[self.b])
+        with self.assertRaises(DomainError): await self.db.swipe(10,self.a,self.b,'like')   # not without revive
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like',revive=True)
+        self.assertIsNotNone(d)
+        self.assertEqual(await self.db.history(10,self.a),[])
+    async def test_revive_not_for_declined_like_or_ban(self):
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        await self.db.decide(20,d['id'],False)
+        with self.assertRaises(DomainError): await self.db.swipe(10,self.a,self.b,'like',revive=True)
+        c=await self.db.register(30,-100999,'C','c',100,['art'],[],0,12,3)
+        await self.db.swipe(10,self.a,c,'ban')
+        with self.assertRaises(DomainError): await self.db.swipe(10,self.a,c,'like',revive=True)
+    async def test_promo_entities_roundtrip(self):
+        await self.db.store_promo(self.a,5,{'text':'x','media':'text','photo_id':None,'entities':[{'type':'bold','offset':0,'length':1}],'link':'https://t.example/p'})
+        row=await self.db.pool.fetchrow('SELECT promo_entities,promo_link FROM channels WHERE id=$1',self.a)
+        import json
+        self.assertEqual(json.loads(row['promo_entities'])[0]['type'],'bold');self.assertEqual(row['promo_link'],'https://t.example/p')

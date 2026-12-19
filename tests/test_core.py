@@ -4,6 +4,7 @@ from urllib.parse import urlencode
 from matching import compatible,parse_words
 from auth import validate_init_data
 from telegram_service import parse_post_link,post_url,extract_promo
+from linkpreview import allowed
 from database import DomainError
 from types import SimpleNamespace
 
@@ -64,12 +65,27 @@ class Links(unittest.TestCase):
 class Promo(unittest.TestCase):
     def msg(self,**kw):
         base=dict(media_group_id=None,content_type='photo',photo=[SimpleNamespace(file_id='s'),SimpleNamespace(file_id='big')],
-                  video=None,animation=None,document=None,text=None,caption='hello')
+                  video=None,animation=None,document=None,text=None,caption='hello',caption_entities=None,entities=None,link_preview_options=None)
         return SimpleNamespace(**{**base,**kw})
     def test_photo(self):
-        self.assertEqual(extract_promo(self.msg()),{'text':'hello','media':'photo','photo_id':'big'})
+        self.assertEqual(extract_promo(self.msg()),{'text':'hello','media':'photo','photo_id':'big','entities':[],'link':None})
     def test_video_thumbnail(self):
         m=self.msg(content_type='video',photo=None,video=SimpleNamespace(thumbnail=SimpleNamespace(file_id='t')))
         self.assertEqual(extract_promo(m)['photo_id'],'t')
     def test_album(self):
         with self.assertRaises(DomainError): extract_promo(self.msg(media_group_id='1'))
+
+    def test_entities_and_hidden_link(self):
+        ent=lambda **k:SimpleNamespace(model_dump=lambda **_:k)
+        m=self.msg(photo=None,content_type='text',text='\u200bHi 😀 premium',caption=None,
+                   entities=[ent(type='text_link',offset=0,length=1,url='https://telegra.ph/x'),ent(type='custom_emoji',offset=4,length=2,custom_emoji_id='55')])
+        r=extract_promo(m)
+        self.assertEqual(r['link'],'https://telegra.ph/x');self.assertEqual(r['entities'][1]['custom_emoji_id'],'55')
+        m.link_preview_options=SimpleNamespace(is_disabled=True,url=None)
+        self.assertIsNone(extract_promo(m)['link'])
+
+class Ssrf(unittest.TestCase):
+    def test_allowed(self):
+        self.assertTrue(allowed('https://telegra.ph/file/a.jpg'))
+        for bad in ('http://127.0.0.1/a','http://10.0.0.5/','http://169.254.169.254/latest','file:///etc/passwd','https://example.com:8080/','http://[::1]/'):
+            self.assertFalse(allowed(bad),bad)

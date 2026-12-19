@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from datetime import timedelta
 import asyncpg
@@ -42,24 +43,31 @@ class Database:
         promo=promo or {}
         row = await self.pool.fetchrow('''
             INSERT INTO channels(owner_id,tg_channel_id,title,username,subs_count,tags,dni_words,min_subs,
-               vp_duration_hours,promo_post_chat_id,promo_post_message_id,promo_text,promo_media,promo_photo_id)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$10,$11,$12,$13)
+               vp_duration_hours,promo_post_chat_id,promo_post_message_id,promo_text,promo_media,promo_photo_id,
+               promo_entities,promo_link)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$10,$11,$12,$13,$14::jsonb,$15)
             ON CONFLICT(tg_channel_id) DO UPDATE SET title=EXCLUDED.title,username=EXCLUDED.username,
                subs_count=EXCLUDED.subs_count,tags=EXCLUDED.tags,dni_words=EXCLUDED.dni_words,
                min_subs=EXCLUDED.min_subs,vp_duration_hours=EXCLUDED.vp_duration_hours,
                promo_post_message_id=EXCLUDED.promo_post_message_id,promo_text=EXCLUDED.promo_text,
-               promo_media=EXCLUDED.promo_media,promo_photo_id=EXCLUDED.promo_photo_id,is_active=true
+               promo_media=EXCLUDED.promo_media,promo_photo_id=EXCLUDED.promo_photo_id,
+               promo_entities=EXCLUDED.promo_entities,promo_link=EXCLUDED.promo_link,is_active=true
             WHERE channels.owner_id=EXCLUDED.owner_id RETURNING id
             ''',user,chat_id,title,username,subs,tags,dni,min_subs,duration,promo_id,
-            promo.get('text'),promo.get('media'),promo.get('photo_id'))
+            promo.get('text'),promo.get('media'),promo.get('photo_id'),
+            json.dumps(promo.get('entities') or []),promo.get('link'))
         if not row:
             raise DomainError('Этот канал уже зарегистрирован другим администратором.')
         return row['id']
 
     async def set_promo(self,user,cid,message_id,promo):
         await self.owned(user,cid)
+        await self.store_promo(cid,message_id,promo)
+
+    async def store_promo(self,cid,message_id,promo):
         await self.pool.execute('''UPDATE channels SET promo_post_message_id=$2,promo_text=$3,promo_media=$4,
-            promo_photo_id=$5 WHERE id=$1''',cid,message_id,promo.get('text'),promo.get('media'),promo.get('photo_id'))
+            promo_photo_id=$5,promo_entities=$6::jsonb,promo_link=$7 WHERE id=$1''',cid,message_id,promo.get('text'),
+            promo.get('media'),promo.get('photo_id'),json.dumps(promo.get('entities') or []),promo.get('link'))
 
     async def update_settings(self,user,cid,tags,dni,min_subs,duration,interval,active):
         async with self.pool.acquire() as c,c.transaction():
@@ -104,14 +112,27 @@ class Database:
                     if len(result)==30: break
             return result
 
-    async def swipe(self,user,cid,target,action,admin=False):
+    async def history(self,user,cid,admin=False):
+        """Candidates this channel skipped earlier and that could still be proposed."""
+        async with self.pool.acquire() as c:
+            a=await self.owned(user,cid,c)
+            rows=await c.fetch('''SELECT b.* FROM swipes s JOIN channels b ON b.id=s.to_channel_id
+                WHERE s.from_channel_id=$1 AND s.action='dislike' AND b.is_active ORDER BY s.created_at DESC LIMIT 80''',cid)
+            return [b for b in rows if await self.eligible(c,a,b,ignore_swipe=True,admin=admin)][:40]
+
+    async def swipe(self,user,cid,target,action,admin=False,revive=False):
         if action not in ('like','dislike','ban'):
             raise DomainError('Неизвестное действие.')
         async with self.pool.acquire() as c,c.transaction():
             await c.execute('SELECT pg_advisory_xact_lock(81002)')
             a=await self.owned(user,cid,c)
             b=await c.fetchrow('SELECT * FROM channels WHERE id=$1',target)
-            if not b or not await self.eligible(c,a,b,admin=admin):
+            if revive:
+                # only a plain skip may be taken back; a declined like or a ban stays final
+                prev=await c.fetchval('SELECT action FROM swipes WHERE from_channel_id=$1 AND to_channel_id=$2',cid,target)
+                if action!='like' or prev!='dislike':
+                    raise DomainError('Вернуть можно только пропущенного кандидата.')
+            if not b or not await self.eligible(c,a,b,ignore_swipe=revive,admin=admin):
                 raise DomainError('Кандидат больше недоступен. Обновите поиск.')
             await c.execute('''INSERT INTO swipes(from_channel_id,to_channel_id,action) VALUES($1,$2,$3)
                 ON CONFLICT(from_channel_id,to_channel_id) DO UPDATE SET action=EXCLUDED.action,created_at=now()''',cid,target,action)

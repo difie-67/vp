@@ -1,3 +1,5 @@
+import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -7,6 +9,7 @@ from aiohttp import web
 from database import DomainError
 from auth import validate_init_data
 from matching import parse_words
+from linkpreview import fetch_image
 from telegram_service import send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
 from aiogram.exceptions import TelegramAPIError,TelegramBadRequest
 
@@ -16,12 +19,16 @@ STATIC=Path(__file__).with_name('static')
 def response(value,status=200):
     return web.json_response(value,status=status,dumps=lambda v:json.dumps(v,default=str,ensure_ascii=False))
 
+EMOJI={}   # custom emoji id -> {'t':'img'|'video','u':data URL}
 PHOTOS={}  # file_id -> (bytes, content_type); small in-memory cache for card backgrounds
 
 def public(ch,user=None):
     d={k:ch[k] for k in ('id','title','username','subs_count','tags','dni_words','min_subs','vp_duration_hours','post_interval_minutes','is_active')}
+    pic=ch['promo_photo_id'] or ch['promo_link']
+    ents=ch['promo_entities']
     d.update(rt_url=post_url(ch),rt_text=ch['promo_text'] or '',rt_media=ch['promo_media'],
-             photo=hashlib.md5(ch['promo_photo_id'].encode()).hexdigest()[:10] if ch['promo_photo_id'] else None,
+             rt_entities=json.loads(ents) if isinstance(ents,str) else (ents or []),rt_synced=ents is not None,
+             photo=hashlib.md5(pic.encode()).hexdigest()[:10] if pic else None,
              own=user is not None and ch['owner_id']==user)
     return d
 
@@ -95,23 +102,58 @@ async def candidates(r):
 
 async def swipe(r):
     data=await r.json()
-    result=await r.app['db'].swipe(r['user'],int(r.match_info['cid']),int(data['target']),data['action'],await admin_flag(r))
+    result=await r.app['db'].swipe(r['user'],int(r.match_info['cid']),int(data['target']),data['action'],await admin_flag(r),
+                                   data.get('revive') is True)
     await send_request(r.app['bot'],result,r.app['config'].public_url+'/?tab=deals')
     return response({'ok':True})
 
 async def photo(r):
-    ch=await r.app['db'].pool.fetchrow('SELECT promo_photo_id FROM channels WHERE id=$1',int(r.match_info['cid']))
-    if not ch or not ch['promo_photo_id']:
+    ch=await r.app['db'].pool.fetchrow('SELECT promo_photo_id,promo_link FROM channels WHERE id=$1',int(r.match_info['cid']))
+    key=ch and (ch['promo_photo_id'] or ch['promo_link'])
+    if not key:
         raise web.HTTPNotFound()
-    fid=ch['promo_photo_id']
-    if fid not in PHOTOS:
-        bot=r.app['bot']
-        file=await bot.get_file(fid)
-        buf=await bot.download_file(file.file_path)
-        PHOTOS[fid]=(buf.read(),mimetypes.guess_type(file.file_path)[0] or 'image/jpeg')
+    if key not in PHOTOS:
+        if ch['promo_photo_id']:
+            bot=r.app['bot']
+            file=await bot.get_file(key)
+            buf=await bot.download_file(file.file_path)
+            PHOTOS[key]=(buf.read(),mimetypes.guess_type(file.file_path)[0] or 'image/jpeg')
+        else:
+            got=await fetch_image(key)   # link-preview banner of the post
+            if not got:
+                raise web.HTTPNotFound()
+            PHOTOS[key]=got
         while len(PHOTOS)>80: PHOTOS.pop(next(iter(PHOTOS)))
-    data,kind=PHOTOS[fid]
+    data,kind=PHOTOS[key]
     return web.Response(body=data,content_type=kind,headers={'Cache-Control':'private, max-age=86400'})
+
+async def one_emoji(bot,sticker):
+    fid,kind=(sticker.file_id,'video') if sticker.is_video else (sticker.file_id,'img')
+    if sticker.is_animated:   # .tgs needs a lottie player: use the static thumbnail instead
+        if not sticker.thumbnail: return None
+        fid,kind=sticker.thumbnail.file_id,'img'
+    file=await bot.get_file(fid)
+    data=(await bot.download_file(file.file_path)).read()
+    mime='video/webm' if kind=='video' else (mimetypes.guess_type(file.file_path)[0] or 'image/webp')
+    return {'t':kind,'u':f"data:{mime};base64,{base64.b64encode(data).decode()}"}
+
+async def emoji(r):
+    """Premium (custom) emoji of RT posts, so the original formatting can be shown."""
+    ids=[str(x) for x in (await r.json())['ids']][:60]
+    if not all(x.isdigit() for x in ids): raise ValueError()
+    missing=[x for x in ids if x not in EMOJI]
+    if missing:
+        bot=r.app['bot']
+        stickers=await bot.get_custom_emoji_stickers(custom_emoji_ids=missing)
+        done=await asyncio.gather(*(one_emoji(bot,x) for x in stickers),return_exceptions=True)
+        for st,res in zip(stickers,done):
+            if isinstance(res,dict): EMOJI[st.custom_emoji_id]=res
+        while len(EMOJI)>500: EMOJI.pop(next(iter(EMOJI)))
+    return response({x:EMOJI[x] for x in ids if x in EMOJI})
+
+async def history(r):
+    rows=await r.app['db'].history(r['user'],int(r.match_info['cid']),await admin_flag(r))
+    return response([public(x,r['user']) for x in rows])
 
 async def deals(r):
     db=r.app['db']
@@ -170,6 +212,8 @@ def routes(app):
     app.router.add_post('/api/channels',create_channel)
     app.router.add_get('/api/channels/{cid}/candidates',candidates)
     app.router.add_get('/api/channels/{cid}/photo',photo)
+    app.router.add_get('/api/channels/{cid}/history',history)
+    app.router.add_post('/api/emoji',emoji)
     app.router.add_post('/api/channels/{cid}/swipe',swipe)
     app.router.add_put('/api/channels/{cid}',settings)
     app.router.add_get('/api/deals',deals)

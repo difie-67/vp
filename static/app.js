@@ -1,6 +1,6 @@
 'use strict';
 const tg=window.Telegram?.WebApp;
-try{tg?.ready();tg?.expand();tg?.setHeaderColor?.('#0e0f0c');tg?.setBackgroundColor?.('#0e0f0c')}catch{}
+try{tg?.ready();tg?.expand();tg?.disableVerticalSwipes?.();tg?.setHeaderColor?.('#0e0f0c');tg?.setBackgroundColor?.('#0e0f0c')}catch{}
 
 /* ---------- tiny DOM helpers (all dynamic text goes through text nodes) ---------- */
 const h=(tag,props,...kids)=>{
@@ -87,16 +87,73 @@ function facts(ch){
   const cell=(v,l)=>h('div',{},h('b',{},v),h('small',{},l));
   return h('div',{class:'facts'},cell(fmt(ch.subs_count),'подписчиков'),cell(ch.min_subs?'от '+fmt(ch.min_subs):'любой',ch.min_subs?'порог':'порог'),cell(ch.vp_duration_hours+' ч','размещение'));
 }
-// the RT post, quoted in place: tap to unfold the original text and picture
-function quote(ch){
+
+/* ---------- original post formatting: entities, premium emoji ---------- */
+const emojiData=new Map();let emojiBatch=[],emojiTimer=0;
+function emojiNode(span,id){
+  const apply=()=>{const d=emojiData.get(id);if(!d)return;const fall=span.textContent;
+    let el;if(d.t==='video'){el=h('video',{src:d.u,autoplay:true,loop:true,playsinline:true});el.muted=true}else el=h('img',{src:d.u,alt:fall});
+    span.replaceChildren(el);span.classList.add('ready')};
+  if(emojiData.has(id))return apply();
+  emojiBatch.push([id,apply]);clearTimeout(emojiTimer);
+  emojiTimer=setTimeout(async()=>{
+    const batch=emojiBatch;emojiBatch=[];const ids=[...new Set(batch.map(x=>x[0]))].filter(x=>!emojiData.has(x));
+    try{const map=ids.length?await api('/emoji','POST',{ids}):{};for(const x of ids)emojiData.set(x,map[x]||null)}catch{}
+    batch.forEach(([,fn])=>fn());
+  },30);
+}
+function safeHref(u){u=String(u||'');return /^(https?:\/\/|tg:\/\/)/i.test(u)?u:/^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(u)?'https://'+u:null}
+function link(href,kids){
+  const a=h('a',{class:'tl',href,target:'_blank',rel:'noopener noreferrer'},kids);
+  a.onclick=ev=>{ev.stopPropagation();if(!tg)return;ev.preventDefault();/^https?:\/\/(t|telegram)\.me\//i.test(href)?tg.openTelegramLink(href):tg.openLink(href)};
+  return a;
+}
+function wrap(ent,node,seg){
+  switch(ent.type){
+    case 'bold':return h('strong',{},node);
+    case 'italic':return h('em',{},node);
+    case 'underline':return h('u',{},node);
+    case 'strikethrough':return h('s',{},node);
+    case 'code':return h('code',{},node);
+    case 'pre':return h('span',{class:'pre'},node);
+    case 'blockquote':case 'expandable_blockquote':return h('span',{class:'bq'},node);
+    case 'spoiler':return h('span',{class:'spoiler',onclick:ev=>{if(ev.currentTarget.classList.contains('shown'))return;ev.stopPropagation();ev.currentTarget.classList.add('shown')}},node);
+    case 'text_link':{const u=safeHref(ent.url);return u?link(u,node):node}
+    case 'url':{const u=safeHref(seg);return u?link(u,node):node}
+    case 'mention':return link('https://t.me/'+seg.replace(/^@/,''),node);
+    case 'email':return link('mailto:'+seg,node);
+    case 'hashtag':case 'cashtag':case 'bot_command':case 'phone_number':return h('span',{class:'hash'},node);
+    default:return node;
+  }
+}
+// Telegram entity offsets are UTF-16 units, exactly what JS strings index by
+function richText(text,ents){
+  ents=(ents||[]).filter(e=>e.offset>=0&&e.length>0&&e.offset<text.length);
+  if(!ents.length)return document.createTextNode(text);
+  const cuts=new Set([0,text.length]);
+  for(const e of ents){cuts.add(e.offset);cuts.add(Math.min(text.length,e.offset+e.length))}
+  const pts=[...cuts].sort((a,b)=>a-b),out=h('span');
+  for(let k=0;k<pts.length-1;k++){
+    const a=pts[k],b=pts[k+1],seg=text.slice(a,b);
+    const active=ents.filter(e=>e.offset<=a&&e.offset+e.length>=b).sort((x,y)=>x.offset-y.offset||y.length-x.length);
+    const emo=active.find(e=>e.type==='custom_emoji');
+    let node=document.createTextNode(seg);
+    if(emo){node=h('span',{class:'cem'},node);emojiNode(node,emo.custom_emoji_id)}
+    for(const e of active.filter(e=>e!==emo).reverse())node=wrap(e,node,seg);
+    out.append(node);
+  }
+  return out;
+}
+
+// the RT post, quoted in place: shown unfolded with its original formatting; tap the header to fold
+function quote(ch,{folded=false}={}){
   const open=h('a',{class:'link',href:ch.rt_url,target:'_blank',rel:'noopener',onclick:ev=>{ev.stopPropagation();if(tg?.openTelegramLink){ev.preventDefault();tg.openTelegramLink(ch.rt_url)}}},'Открыть в Telegram ↗');
-  const pic=h('div',{class:'q-pic'});
-  const q=h('div',{class:'quote',role:'button',tabindex:0,'aria-expanded':'false'},
-    h('div',{class:'q-head'},h('span',{},'РТ-пост'+(ch.rt_media&&ch.rt_media!=='text'?' · '+({photo:'фото',video:'видео',animation:'гиф',document:'файл',audio:'аудио',voice:'голосовое',sticker:'стикер'}[ch.rt_media]||ch.rt_media):'')),raw(I.chev)),
-    h('div',{class:'q-text'+(ch.rt_text?'':' soft')},ch.rt_text||'Превью недоступно — откройте пост по ссылке или замените РТ-пост в настройках канала.'),
-    pic,h('div',{class:'q-more'},'развернуть'),h('div',{class:'q-foot'},open));
-  const toggle=()=>{const on=q.classList.toggle('open');q.setAttribute('aria-expanded',on);
-    if(on&&ch.photo&&!pic.dataset.done){pic.dataset.done=1;photoUrl(ch).then(u=>{if(u){pic.style.setProperty('--photo',`url("${u}")`);pic.classList.add('ready')}})}};
+  const kind={photo:'фото',video:'видео',animation:'гиф',document:'файл',audio:'аудио',voice:'голосовое',sticker:'стикер'}[ch.rt_media];
+  const note=ch.rt_text?null:(ch.rt_synced?'Пост без текста.':'Превью ещё готовится — обновите приложение через минуту.');
+  const body=h('div',{class:'q-text'+(note?' soft':'')},note||richText(ch.rt_text,ch.rt_entities));
+  const q=h('div',{class:'quote'+(folded?'':' open'),role:'button',tabindex:0,'aria-expanded':String(!folded)},
+    h('div',{class:'q-head'},h('span',{},'РТ-пост'+(kind?' · '+kind:'')),raw(I.chev)),body,h('div',{class:'q-more'},'развернуть'),h('div',{class:'q-foot'},open));
+  const toggle=()=>{q.setAttribute('aria-expanded',String(q.classList.toggle('open')))};
   q.onclick=toggle;q.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();toggle()}};
   return q;
 }
@@ -113,7 +170,7 @@ function businessCard(ch,{badge,terms}={}){
 /* ---------- swipe deck (Tinder-style) ---------- */
 function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
   const root=h('div',{class:'deck'}),stage=h('div',{class:'stage'}),bar=h('div',{class:'deck-actions'});
-  let i=0,locked=false;
+  let i=0,locked=false,inertia=0;
   const byDir=d=>actions.find(a=>a.dir===d&&!a.aux);
   root.append(stage,bar,hint&&h('p',{class:'hint'},hint));
   for(const a of actions)bar.append(h('button',{type:'button',class:'act '+(a.cls||''),'aria-label':a.label,onclick:()=>commit(a)},h('span',{class:'c'},raw(a.icon)),a.label));
@@ -135,26 +192,35 @@ function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
     setTimeout(()=>{i++;locked=false;paint();onPick(item,action.id,items.length-i)},230);
   }
   function gesture(card){
-    let sx=0,sy=0,dx=0,active=false,t0=0;
+    let sx=0,sy=0,dx=0,mode=null,t0=0,lastY=0,lastT=0,vy=0,down=false,moved=false;
     const yes=card.querySelector('.stamp.yes'),no=card.querySelector('.stamp.no');
+    const need=()=>Math.max(150,card.offsetWidth*.45);   // deliberate pull: ~45% of the card width
     card.addEventListener('pointerdown',ev=>{
-      if(locked||ev.target.closest('button,a'))return;
-      active=true;sx=ev.clientX;sy=ev.clientY;dx=0;t0=Date.now();card.classList.remove('back','fly');
+      if(locked)return;cancelAnimationFrame(inertia);
+      down=true;mode=null;moved=false;sx=ev.clientX;sy=lastY=ev.clientY;dx=0;t0=lastT=Date.now();vy=0;card.classList.remove('back','fly');
     });
     card.addEventListener('pointermove',ev=>{
-      if(!active)return;dx=ev.clientX-sx;const dy=ev.clientY-sy;
-      if(Math.abs(dx)<8&&Math.abs(dy)>14){active=false;return} // vertical scroll wins
-      if(Math.abs(dx)>10)card.setPointerCapture?.(ev.pointerId);
-      card.style.transform=`translate(${dx}px,${dy*.15}px) rotate(${dx/16}deg)`;
-      yes.style.opacity=Math.max(0,Math.min(1,dx/110));no.style.opacity=Math.max(0,Math.min(1,-dx/110));
+      if(!down)return;const x=ev.clientX-sx,y=ev.clientY-sy;
+      if(!mode){ // lock the axis once, so a diagonal finger never both drags and scrolls
+        if(Math.hypot(x,y)<10)return;
+        mode=Math.abs(x)>Math.abs(y)*1.3?'h':'v';moved=true;
+        if(mode==='h')card.setPointerCapture?.(ev.pointerId);
+      }
+      if(mode==='v'){const now=Date.now();window.scrollBy(0,lastY-ev.clientY);vy=(lastY-ev.clientY)/Math.max(1,now-lastT);lastY=ev.clientY;lastT=now;return}
+      dx=x;card.style.transform=`translate(${dx*.85}px,${y*.1}px) rotate(${dx/22}deg)`;
+      const k=Math.min(1,Math.max(0,(Math.abs(dx)-30)/(need()-30)));
+      yes.style.opacity=dx>0?k:0;no.style.opacity=dx<0?k:0;
     });
-    const end=ev=>{
-      if(!active)return;active=false;
-      const fast=Math.abs(dx)/(Date.now()-t0+1)>.6;
-      if(Math.abs(dx)>110||(fast&&Math.abs(dx)>50)){const a=byDir(dx>0?'right':'left');if(a)return commit(a)}
+    const end=()=>{
+      if(!down)return;down=false;
+      if(mode==='v'){const step=()=>{window.scrollBy(0,vy*16);vy*=.94;if(Math.abs(vy)>.02)inertia=requestAnimationFrame(step)};step();return}
+      if(mode!=='h')return;
+      const fast=Math.abs(dx)/(Date.now()-t0+1)>1.1&&Math.abs(dx)>110;
+      if(Math.abs(dx)>need()||fast){const a=byDir(dx>0?'right':'left');if(a)return commit(a)}
       card.classList.add('back');card.style.transform='';yes.style.opacity=no.style.opacity=0;
     };
     card.addEventListener('pointerup',end);card.addEventListener('pointercancel',end);
+    card.addEventListener('click',ev=>{if(moved){ev.stopPropagation();ev.preventDefault();moved=false}},true);
   }
   root.keyHandler=ev=>{if(ev.key==='ArrowRight')commit(byDir('right'));if(ev.key==='ArrowLeft')commit(byDir('left'))};
   paint();return root;
@@ -182,6 +248,7 @@ async function render(){
   document.querySelectorAll('nav button').forEach(n=>n.classList.toggle('on',n.dataset.tab===S.tab));
   if(S.view)tg?.BackButton?.show();else tg?.BackButton?.hide();
   window.scrollTo(0,0);
+  if(S.view?.name==='history')return historyScreen(my);
   if(S.view?.name==='add')return content.append(addScreen());
   if(S.view?.name==='edit')return content.append(editScreen(S.channels.find(c=>c.id===S.view.id)));
   if(S.tab==='channels')return content.append(...channelsScreen());
@@ -197,17 +264,37 @@ async function searchScreen(my){
   const own=S.channels.find(c=>c.id===S.selected);
   if(!own.is_active)return content.append(empty('smug','Поиск на паузе','Канал выключен — включите его в настройках.',btn('Настройки канала','line',()=>openEdit(own.id))));
   const holder=h('div',{},h('div',{class:'skeleton'}));content.append(holder);
+  content.append(h('div',{class:'after-deck'},btn('Пропущенные ранее','line block',()=>{S.view={name:'history'};render()})));
   try{
     const rows=await api(`/channels/${own.id}/candidates`);if(my!==S.epoch)return;
     holder.replaceChildren(deck({
       items:rows,render:c=>businessCard(c,{badge:own.tags.some(t=>c.tags.includes(t))?'общие теги':'подходит по условиям'}),
       labels:{right:'ВП!',left:'Мимо'},
-      hint:'тап по РТ-посту — развернуть оригинал',
+      hint:'тяните карточку, чтобы выбрать',
       actions:[{id:'dislike',dir:'left',label:'Мимо',icon:I.close,cls:'no'},{id:'ban',dir:'left',aux:true,label:'В ЧС',icon:I.ban,cls:'sm',confirm:'Добавить канал в постоянный ЧС?'},{id:'like',dir:'right',label:'Предложить',icon:I.heart,cls:'big'}],
       empty:()=>empty('cheer','Пока всё','Новые каналы и доступные повторные ВП появятся здесь.',btn('Обновить','line',()=>run(load))),
       onPick:(c,action)=>enqueue(async()=>{await api(`/channels/${own.id}/swipe`,'POST',{target:c.id,action});if(action==='like')toast('Заявка отправлена')}),
     }));
   }catch(err){if(my===S.epoch){holder.replaceChildren();showError(err.message)}}
+}
+
+
+/* skipped earlier: take a skip back and propose a VP after all */
+async function historyScreen(my){
+  content.append(heading(['Пропущенные ',mark('ранее')],'Передумали? Предложите ВП тем, кого смахнули влево.'));
+  const own=S.channels.find(c=>c.id===S.selected);
+  if(!own)return content.append(empty('think','Нет каналов','Сначала добавьте канал.'));
+  const list=h('div',{class:'stack'},h('div',{class:'skeleton',style:'height:180px'}));content.append(list);
+  try{
+    const rows=await api(`/channels/${own.id}/history`);if(my!==S.epoch)return;
+    list.replaceChildren(...(rows.length?rows.map(c=>{
+      const card=h('article',{class:'panel ch dark-panel fade'},cover(c,'пропущен'),
+        h('div',{class:'mini'},h('span',{},h('b',{},fmt(c.subs_count)),' подписчиков'),'·',h('span',{},h('b',{},c.vp_duration_hours+' ч'))),tiles(c.tags),quote(c,{folded:true}),
+        btn('Предложить ВП','lime block',()=>run(async()=>{
+          await api(`/channels/${own.id}/swipe`,'POST',{target:c.id,action:'like',revive:true});
+          toast('Заявка отправлена');card.remove();if(!list.children.length)list.append(empty('cheer','Пусто','Пропущенных кандидатов больше нет.'))})));
+      return card}):[empty('smug','Пусто','Пропущенных кандидатов, которым можно предложить ВП, сейчас нет.')]));
+  }catch(err){if(my===S.epoch){list.replaceChildren();showError(err.message)}}
 }
 
 /* deals */
