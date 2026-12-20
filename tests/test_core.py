@@ -101,3 +101,25 @@ class Slots(unittest.TestCase):
         same_day_before=datetime(2026,12,24,13,0,tzinfo=timezone.utc)
         self.assertEqual(next_slot([3],time(17,0),'Europe/Moscow',same_day_before).date().isoformat(),'2026-12-24')
         self.assertEqual(next_slot([3],time(17,0),'Europe/Moscow',slot).date().isoformat(),'2026-12-31')
+
+class Window(unittest.TestCase):
+    def pol(self,**k):
+        from datetime import time
+        return {'mode':'window','days':(3,),'from':time(12,0),'to':time(20,0),'tz':'Europe/Moscow',**k}
+    def test_asap_untouched(self):
+        from datetime import datetime,timezone
+        from schedule import next_allowed
+        t=datetime(2026,12,20,2,0,tzinfo=timezone.utc)
+        self.assertEqual(next_allowed(self.pol(mode='asap'),t),t)
+    def test_before_inside_after(self):
+        from datetime import datetime,timezone
+        from schedule import next_allowed
+        utc=timezone.utc
+        sun=datetime(2026,12,20,9,0,tzinfo=utc)                       # Sunday -> Thursday 24th, 12:00 MSK = 09:00 UTC
+        self.assertEqual(next_allowed(self.pol(),sun),datetime(2026,12,24,9,0,tzinfo=utc))
+        inside=datetime(2026,12,24,12,0,tzinfo=utc)                   # 15:00 MSK Thursday
+        self.assertEqual(next_allowed(self.pol(),inside),inside)
+        early=datetime(2026,12,24,5,0,tzinfo=utc)                     # 08:00 MSK Thursday -> same day 12:00
+        self.assertEqual(next_allowed(self.pol(),early),datetime(2026,12,24,9,0,tzinfo=utc))
+        late=datetime(2026,12,24,18,0,tzinfo=utc)                     # 21:00 MSK -> next Thursday
+        self.assertEqual(next_allowed(self.pol(),late),datetime(2026,12,31,9,0,tzinfo=utc))

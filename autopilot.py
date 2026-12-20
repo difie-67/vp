@@ -4,7 +4,7 @@ import logging
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from database import DomainError
-from telegram_service import send_request,notify
+from telegram_service import send_request,notify,send_release
 
 log=logging.getLogger(__name__)
 DAYS=('пн','вт','ср','чт','пт','сб','вс')
@@ -67,8 +67,10 @@ class Autopilot:
             await send_request(self.bot,result,self.app_url,note)
 
     async def release(self,ap,slot):
-        partners=await self.db.release_auto(ap['channel_id'],slot,ap['gap_minutes'])
-        n,q=len(partners),ap['quota']
+        released=await self.db.release_auto(ap['channel_id'],slot,ap['gap_minutes'])
+        for d,a,b,times in released:
+            await send_release(self.bot,d,a,b,times)
+        n,q=len(released),ap['quota']
         if not n:
             text=f"Автопилот «{ap['title']}»: к слоту ни один партнёр не подтвердил ВП. Продолжаю поиск к следующему слоту."
         elif n<q:

@@ -103,3 +103,25 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call(42,'PUT',f'/channels/{cid}/autopilot',{**body,'tz':'Mars/Base'}))[0],400)
         self.assertEqual((await self.call(42,'PUT',f'/channels/{cid}/autopilot',{**body,'weekdays':[]}))[0],400)
         self.assertEqual((await self.call(7,'GET',f'/channels/{cid}/autopilot'))[0],409)
+
+    async def test_postpone_and_policy_api(self):
+        from datetime import datetime,timedelta,timezone
+        await self.call(42,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
+        await self.call(42,'POST','/channels',{**self.rules,'post_link':'t.me/beta/6','policy':
+            {'mode':'window','days':[0,1,2,3,4,5,6],'from':'00:00','to':'23:59','tz':'UTC'}})
+        st,chs=await self.call(42,'GET','/channels');a,b=chs[0]['id'],chs[1]['id']
+        self.assertEqual((chs[0]['policy']['set'],chs[1]['policy']['set'],chs[1]['policy']['mode']),(False,True,'window'))
+        bad=await self.call(42,'PUT',f'/channels/{a}/policy',{'mode':'window','days':[],'from':'10:00','to':'12:00','tz':'UTC'})
+        self.assertEqual(bad[0],400)
+        st,ch=await self.call(42,'PUT',f'/channels/{a}/policy',{'mode':'asap','days':[1],'from':'10:00','to':'12:00','tz':'Europe/Moscow'})
+        self.assertEqual((st,ch['policy']['set'],ch['tz'] if 'tz' in ch else 'Europe/Moscow'),(200,True,'Europe/Moscow'))
+        await self.call(42,'POST','/admin_mode',{'enabled':True})
+        await self.call(42,'POST',f'/channels/{a}/swipe',{'target':b,'action':'like'})
+        did=(await self.call(42,'GET','/deals'))[1][0]['id']
+        self.assertEqual((await self.call(42,'POST',f'/deals/{did}/decision',{'accept':True,'at':'2020-01-01T00:00:00Z'}))[0],409)   # past
+        self.assertEqual((await self.call(42,'POST',f'/deals/{did}/decision',{'accept':True,'at':'2026-12-31T10:00:00'}))[0],400)   # no zone
+        at=(datetime.now(timezone.utc)+timedelta(days=2)).replace(microsecond=0)
+        st,res=await self.call(42,'POST',f'/deals/{did}/decision',{'accept':True,'at':at.isoformat()})
+        self.assertEqual(st,200);self.assertTrue(res['when'])
+        text=self.bot.send_message.await_args.args[1]
+        self.assertIn('отложили',text)

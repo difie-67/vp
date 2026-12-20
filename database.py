@@ -3,6 +3,7 @@ from pathlib import Path
 from datetime import timedelta
 import asyncpg
 from matching import compatible
+from schedule import next_allowed,policy_of
 
 class DomainError(Exception):
     pass
@@ -151,21 +152,42 @@ class Database:
             FROM vp_deals d JOIN channels a ON a.id=d.channel_a_id JOIN channels b ON b.id=d.channel_b_id
             WHERE a.owner_id=$1 OR b.owner_id=$1 ORDER BY d.created_at DESC LIMIT 100''',user)
 
-    async def queue_pair(self,c,did,a,b,base,a_spacing=None):
-        """Schedule both posts of a deal; A's post goes to B and B's post goes to A, each after its channel's queue."""
-        for target,source in ((a,b),(b,a)):
-            spacing=a_spacing if a_spacing and target['id']==a['id'] else None
-            last=await c.fetchval('''SELECT max(GREATEST(scheduled_publish_at,published_at))
-               FROM post_queue WHERE target_channel_id=$1 AND status<>'failed' ''',target['id'])
-            when=max(base,last+timedelta(minutes=spacing or target['post_interval_minutes'])) if last else base
+    async def queue_pair(self,c,did,a,b,base,pins=None,a_spacing=None):
+        """Schedule both posts of a deal (A's post goes to B, B's post goes to A).
+        A swap should happen together: unless a person pinned an exact time (postpone, autopilot slot) both posts
+        go out at the first moment that suits BOTH channels' windows and queues, never before `base`.
+        A pinned time is kept as chosen (only pushed back by the channel's own post spacing).
+        Returns {channel_id: publish time}."""
+        pins=pins or {}
+        sides=[(a,a_spacing),(b,None)]
+        lasts={}
+        async def floor(target,t,spacing):
+            if target['id'] not in lasts:
+                lasts[target['id']]=await c.fetchval('''SELECT max(GREATEST(scheduled_publish_at,published_at))
+                    FROM post_queue WHERE target_channel_id=$1 AND status<>'failed' ''',target['id'])
+            last=lasts[target['id']]
+            return max(t,last+timedelta(minutes=spacing or target['post_interval_minutes'])) if last else t
+        free=[(t,sp) for t,sp in sides if t['id'] not in pins]
+        t0=max([base,*pins.values()])
+        for _ in range(8):
+            cand=[next_allowed(policy_of(t),await floor(t,t0,sp)) for t,sp in free]
+            new=max([t0,*cand])
+            if new==t0: break
+            t0=new
+        times={}
+        for (target,spacing),source in zip(sides,(b,a)):
+            when=await floor(target,pins[target['id']],spacing) if target['id'] in pins else t0
             await c.execute('''INSERT INTO post_queue(deal_id,target_channel_id,source_chat_id,source_message_id,
                  duration_hours,scheduled_publish_at,spacing_minutes) VALUES($1,$2,$3,$4,$5,$6,$7)''',
                  did,target['id'],source['promo_post_chat_id'],source['promo_post_message_id'],
                  target['vp_duration_hours'],when,spacing)
+            times[target['id']]=when
         await c.execute('UPDATE vp_deals SET queued_at=now() WHERE id=$1',did)
+        return times
 
-    async def decide(self,user,did,accept,admin=False):
-        """-> (a, b, accepted, auto). Autopilot deals wait for the initiator's slot instead of being queued now."""
+    async def decide(self,user,did,accept,admin=False,at=None):
+        """-> (a, b, accepted, auto, times). `at` = postpone: B's post goes live exactly then, A's not earlier.
+        Autopilot deals wait for the initiator's slot, so `times` holds only {'slot': next slot} for them."""
         async with self.pool.acquire() as c,c.transaction():
             await c.execute('SELECT pg_advisory_xact_lock(81002)')
             d=await c.fetchrow('SELECT * FROM vp_deals WHERE id=$1 FOR UPDATE',did)
@@ -175,15 +197,19 @@ class Database:
             b=await self.owned(user,d['channel_b_id'],c)
             if not accept:
                 await c.execute("UPDATE vp_deals SET status='cancelled',decided_at=now() WHERE id=$1",did)
-                return a,b,False,d['auto']
+                return a,b,False,d['auto'],None
             if not compatible(a,b,admin) or await c.fetchval('''SELECT EXISTS(SELECT 1 FROM swipes
                 WHERE action='ban' AND ((from_channel_id=$1 AND to_channel_id=$2) OR
                  (from_channel_id=$2 AND to_channel_id=$1)))''',a['id'],b['id']):
                 raise DomainError('Условия каналов изменились. Отклоните заявку.')
-            await c.execute("UPDATE vp_deals SET status='approved',decided_at=now() WHERE id=$1",did)
-            if not d['auto']:
-                await self.queue_pair(c,did,a,b,await c.fetchval('SELECT now()'))
-            return a,b,True,d['auto']
+            now=await c.fetchval('SELECT now()')
+            if at is not None and at<=now:
+                raise DomainError('Выберите время в будущем.')
+            await c.execute("UPDATE vp_deals SET status='approved',decided_at=now(),postpone_until=$2 WHERE id=$1",did,at)
+            if d['auto']:
+                return a,b,True,True,{'slot':await c.fetchval('SELECT next_run FROM autopilot WHERE channel_id=$1',a['id'])}
+            times=await self.queue_pair(c,did,a,b,at or now,{b['id']:at} if at else None)
+            return a,b,True,False,times
 
     # ---------- autopilot ----------
     async def autopilot(self,cid):
@@ -203,7 +229,10 @@ class Database:
             ORDER BY d.decided_at NULLS LAST,d.id''',cid)
 
     async def release_auto(self,cid,slot,gap):
-        """Slot time: queue every accepted autopilot deal, partners' posts go out `gap` minutes apart."""
+        """Slot time: queue every accepted autopilot deal. The initiator's own posts go out `gap` minutes apart
+        at the slot; partners' posts follow their own windows (or the time they postponed to), never before the slot.
+        -> [(deal, a, b, times)]"""
+        out=[]
         async with self.pool.acquire() as c,c.transaction():
             await c.execute('SELECT pg_advisory_xact_lock(81002)')
             a=await c.fetchrow('SELECT * FROM channels WHERE id=$1',cid)
@@ -211,5 +240,16 @@ class Database:
                 AND queued_at IS NULL ORDER BY decided_at,id FOR UPDATE''',cid)
             for k,d in enumerate(deals):
                 b=await c.fetchrow('SELECT * FROM channels WHERE id=$1',d['channel_b_id'])
-                await self.queue_pair(c,d['id'],a,b,slot+timedelta(minutes=k*gap),gap)
-            return [d['channel_b_id'] for d in deals]
+                mine=max(slot+timedelta(minutes=k*gap),d['postpone_until'] or slot)
+                pins={a['id']:mine}
+                if d['postpone_until']:
+                    pins[b['id']]=max(d['postpone_until'],slot)
+                times=await self.queue_pair(c,d['id'],a,b,max(slot,d['postpone_until'] or slot),pins,gap)
+                out.append((d,a,b,times))
+        return out
+
+    # ---------- when foreign posts may appear in a channel ----------
+    async def set_policy(self,user,cid,mode,days,t_from,t_to,tz):
+        await self.owned(user,cid)
+        await self.pool.execute('''UPDATE channels SET accept_mode=$2,window_days=$3,window_from=$4,window_to=$5,tz=$6,
+            policy_set=true WHERE id=$1''',cid,mode,days,t_from,t_to,tz)

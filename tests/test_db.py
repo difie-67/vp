@@ -170,3 +170,41 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         await ap.tick()
         self.assertTrue(any('набралось 1' in str(x.args) for x in bot.send_message.await_args_list))
         self.assertEqual(await self.db.pool.fetchval('SELECT count(*) FROM post_queue'),2)
+
+    async def test_policy_window_and_postpone(self):
+        from datetime import time,datetime,timedelta,timezone
+        # B only accepts foreign posts on one weekday 12:00-20:00 (Moscow)
+        await self.db.set_policy(20,self.b,'window',[3],time(12,0),time(20,0),'Europe/Moscow')
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        a,b,ok,auto,times=await self.db.decide(20,d['id'],True)
+        from zoneinfo import ZoneInfo
+        in_b=times[self.b].astimezone(ZoneInfo('Europe/Moscow'))     # A's post, published in B's channel
+        self.assertEqual((in_b.weekday(),in_b.hour),(3,12));self.assertTrue(in_b>datetime.now(timezone.utc))
+        self.assertEqual(times[self.a],times[self.b])                 # the swap happens together, at a moment that suits both
+    async def test_postpone_pins_acceptor_and_delays_requester(self):
+        from datetime import datetime,timedelta,timezone
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        at=datetime.now(timezone.utc)+timedelta(days=2)
+        with self.assertRaises(DomainError): await self.db.decide(20,d['id'],True,False,datetime.now(timezone.utc)-timedelta(hours=1))
+        a,b,ok,auto,times=await self.db.decide(20,d['id'],True,False,at)
+        self.assertEqual(times[b['id']],at)                  # B's own job: exactly the chosen time
+        self.assertGreaterEqual(times[a['id']],at)           # A's job: not earlier
+        self.assertEqual(await self.db.pool.fetchval('SELECT postpone_until FROM vp_deals'),at)
+    async def test_auto_release_respects_partner_window(self):
+        from autopilot import Autopilot
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from datetime import time,datetime,timedelta,timezone
+        await self.db.set_policy(20,self.b,'window',[0,1,2,3,4,5,6],time(0,0),time(0,1),'UTC')   # effectively never "now"
+        await self.db.save_autopilot(10,self.a,True,[3],time(17,0),'Europe/Moscow',1,10,None)
+        bot=SimpleNamespace(send_message=AsyncMock())
+        ap=Autopilot(self.db,bot);await ap.tick()
+        deal=await self.db.pool.fetchval('SELECT id FROM vp_deals')
+        await self.db.decide(20,deal,True)
+        await self.db.pool.execute("UPDATE autopilot SET next_run=now()-interval '1 minute'")
+        await ap.tick()
+        rows={r['target_channel_id']:r for r in await self.db.pool.fetch('SELECT * FROM post_queue')}
+        self.assertEqual(rows[self.b]['scheduled_publish_at'].astimezone(timezone.utc).hour,0)     # partner's window start
+        self.assertLess(rows[self.a]['scheduled_publish_at'],datetime.now(timezone.utc)+timedelta(minutes=1))  # initiator: at the slot
+        texts=' '.join(str(x.args) for x in bot.send_message.await_args_list)
+        self.assertIn('их пост у вас выйдет',texts)
