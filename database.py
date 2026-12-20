@@ -11,6 +11,8 @@ class DomainError(Exception):
 class Database:
     def __init__(self, pool):
         self.pool = pool
+        self.banned=set()
+        self.seen={}   # user_id -> last time the profile was written
 
     @classmethod
     async def connect(cls, dsn):
@@ -22,17 +24,19 @@ class Database:
         except Exception:
             await pool.close()
             raise
-        return cls(pool)
+        db=cls(pool)
+        db.banned={r['user_id'] for r in await pool.fetch('SELECT user_id FROM banned_users')}
+        return db
 
     async def owned(self, user, channel_id, conn=None):
-        row = await (conn or self.pool).fetchrow('SELECT * FROM channels WHERE id=$1 AND owner_id=$2',channel_id,user)
+        row = await (conn or self.pool).fetchrow('SELECT * FROM channels WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL',channel_id,user)
         if not row:
             raise DomainError('Канал не найден или не принадлежит вам.')
         return row
 
     async def channels(self,user):
         return await self.pool.fetch('''SELECT c.*,coalesce(a.enabled,false) AS auto_enabled FROM channels c
-            LEFT JOIN autopilot a ON a.channel_id=c.id WHERE c.owner_id=$1 ORDER BY c.id''',user)
+            LEFT JOIN autopilot a ON a.channel_id=c.id WHERE c.owner_id=$1 AND c.deleted_at IS NULL ORDER BY c.id''',user)
 
     async def admin_mode(self,user):
         return bool(await self.pool.fetchval('SELECT admin_mode FROM user_prefs WHERE user_id=$1',user))
@@ -48,13 +52,13 @@ class Database:
                vp_duration_hours,promo_post_chat_id,promo_post_message_id,promo_text,promo_media,promo_photo_id,
                promo_entities,promo_link)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$10,$11,$12,$13,$14::jsonb,$15)
-            ON CONFLICT(tg_channel_id) DO UPDATE SET title=EXCLUDED.title,username=EXCLUDED.username,
+            ON CONFLICT(tg_channel_id) DO UPDATE SET owner_id=EXCLUDED.owner_id,deleted_at=NULL,title=EXCLUDED.title,username=EXCLUDED.username,
                subs_count=EXCLUDED.subs_count,tags=EXCLUDED.tags,dni_words=EXCLUDED.dni_words,
                min_subs=EXCLUDED.min_subs,vp_duration_hours=EXCLUDED.vp_duration_hours,
                promo_post_message_id=EXCLUDED.promo_post_message_id,promo_text=EXCLUDED.promo_text,
                promo_media=EXCLUDED.promo_media,promo_photo_id=EXCLUDED.promo_photo_id,
                promo_entities=EXCLUDED.promo_entities,promo_link=EXCLUDED.promo_link,is_active=true
-            WHERE channels.owner_id=EXCLUDED.owner_id RETURNING id
+            WHERE channels.owner_id=EXCLUDED.owner_id OR channels.deleted_at IS NOT NULL RETURNING id
             ''',user,chat_id,title,username,subs,tags,dni,min_subs,duration,promo_id,
             promo.get('text'),promo.get('media'),promo.get('photo_id'),
             json.dumps(promo.get('entities') or []),promo.get('link'))
@@ -104,7 +108,7 @@ class Database:
     async def candidates(self,user,cid,admin=False):
         async with self.pool.acquire() as c:
             a=await self.owned(user,cid,c)
-            rows=await c.fetch('''SELECT * FROM channels WHERE is_active AND id<>$4 AND ($5 OR owner_id<>$1)
+            rows=await c.fetch('''SELECT * FROM channels WHERE is_active AND deleted_at IS NULL AND id<>$4 AND ($5 OR owner_id<>$1)
                 AND subs_count >= $2 AND min_subs <= $3 ORDER BY id''',user,a['min_subs'],a['subs_count'],cid,admin)
             rows=sorted(rows,key=lambda b:(-len(set(a['tags']) & set(b['tags'])),b['id']))
             result=[]
@@ -148,35 +152,27 @@ class Database:
             a.owner_id AS a_owner,b.owner_id AS b_owner,a.subs_count AS a_subs,b.subs_count AS b_subs,
             a.tags AS a_tags,a.dni_words AS a_dni,a.vp_duration_hours AS a_duration,
             b.vp_duration_hours AS b_duration,a.username AS a_username,a.tg_channel_id AS a_tg,
-            a.promo_post_message_id AS a_promo_mid
+            a.promo_post_message_id AS a_promo_mid,b.accept_mode AS b_accept_mode
             FROM vp_deals d JOIN channels a ON a.id=d.channel_a_id JOIN channels b ON b.id=d.channel_b_id
             WHERE a.owner_id=$1 OR b.owner_id=$1 ORDER BY d.created_at DESC LIMIT 100''',user)
 
     async def queue_pair(self,c,did,a,b,base,pins=None,a_spacing=None):
-        """Schedule both posts of a deal (A's post goes to B, B's post goes to A).
-        A swap should happen together: unless a person pinned an exact time (postpone, autopilot slot) both posts
-        go out at the first moment that suits BOTH channels' windows and queues, never before `base`.
-        A pinned time is kept as chosen (only pushed back by the channel's own post spacing).
+        """Schedule both posts of a deal (A's post goes to B, B's post goes to A), neither before `base`.
+        Every channel publishes at ITS OWN earliest allowed moment (its weekly window): if both may publish now
+        they go out together, otherwise each waits for its own window. A time pinned by a person (postpone,
+        autopilot slot) is kept as chosen and not moved by the window.
         Returns {channel_id: publish time}."""
         pins=pins or {}
-        sides=[(a,a_spacing),(b,None)]
-        lasts={}
-        async def floor(target,t,spacing):
-            if target['id'] not in lasts:
-                lasts[target['id']]=await c.fetchval('''SELECT max(GREATEST(scheduled_publish_at,published_at))
-                    FROM post_queue WHERE target_channel_id=$1 AND status<>'failed' ''',target['id'])
-            last=lasts[target['id']]
-            return max(t,last+timedelta(minutes=spacing or target['post_interval_minutes'])) if last else t
-        free=[(t,sp) for t,sp in sides if t['id'] not in pins]
-        t0=max([base,*pins.values()])
-        for _ in range(8):
-            cand=[next_allowed(policy_of(t),await floor(t,t0,sp)) for t,sp in free]
-            new=max([t0,*cand])
-            if new==t0: break
-            t0=new
         times={}
-        for (target,spacing),source in zip(sides,(b,a)):
-            when=await floor(target,pins[target['id']],spacing) if target['id'] in pins else t0
+        for (target,spacing),source in zip(((a,a_spacing),(b,None)),(b,a)):
+            pin=pins.get(target['id'])
+            last=await c.fetchval('''SELECT max(GREATEST(scheduled_publish_at,published_at))
+                FROM post_queue WHERE target_channel_id=$1 AND status<>'failed' ''',target['id'])
+            when=max(pin or base,base)
+            if last:
+                when=max(when,last+timedelta(minutes=spacing or target['post_interval_minutes']))
+            if not pin:
+                when=next_allowed(policy_of(target),when)
             await c.execute('''INSERT INTO post_queue(deal_id,target_channel_id,source_chat_id,source_message_id,
                  duration_hours,scheduled_publish_at,spacing_minutes) VALUES($1,$2,$3,$4,$5,$6,$7)''',
                  did,target['id'],source['promo_post_chat_id'],source['promo_post_message_id'],
@@ -205,6 +201,8 @@ class Database:
             now=await c.fetchval('SELECT now()')
             if at is not None and at<=now:
                 raise DomainError('Выберите время в будущем.')
+            if at is not None and b['accept_mode']=='window':
+                raise DomainError('У канала включены разрешённые дни — публикация и так выйдет в ближайшее окно.')
             await c.execute("UPDATE vp_deals SET status='approved',decided_at=now(),postpone_until=$2 WHERE id=$1",did,at)
             if d['auto']:
                 return a,b,True,True,{'slot':await c.fetchval('SELECT next_run FROM autopilot WHERE channel_id=$1',a['id'])}
@@ -253,3 +251,60 @@ class Database:
         await self.owned(user,cid)
         await self.pool.execute('''UPDATE channels SET accept_mode=$2,window_days=$3,window_from=$4,window_to=$5,tz=$6,
             policy_set=true WHERE id=$1''',cid,mode,days,t_from,t_to,tz)
+
+    # ---------- people, removal, bans ----------
+    async def touch_user(self,user,username=None,first=None,last=None):
+        """Remember who uses the bot (profile for the admin overview); written at most every 10 minutes per user."""
+        import time
+        if time.time()-self.seen.get(user,0)<600:
+            return
+        self.seen[user]=time.time()
+        await self.pool.execute('''INSERT INTO users(user_id,username,first_name,last_name) VALUES($1,$2,$3,$4)
+            ON CONFLICT(user_id) DO UPDATE SET username=EXCLUDED.username,first_name=EXCLUDED.first_name,
+            last_name=EXCLUDED.last_name,last_seen=now()''',user,username,first,last)
+
+    async def owners(self,rows):
+        ids=list({r['owner_id'] for r in rows if r['show_owner']})
+        if not ids: return {}
+        return {u['user_id']:u for u in await self.pool.fetch('SELECT * FROM users WHERE user_id=ANY($1)',ids)}
+
+    async def remove_channel(self,cid):
+        """Unlink a channel: out of search, requests and autopilot closed. Posts already live elsewhere still get
+        deleted on schedule. -> latest time a post of a partner is still due to be removed from this channel."""
+        async with self.pool.acquire() as c,c.transaction():
+            await c.execute('SELECT pg_advisory_xact_lock(81002)')
+            await c.execute("UPDATE channels SET deleted_at=now(),is_active=false WHERE id=$1",cid)
+            await c.execute("UPDATE autopilot SET enabled=false,next_run=NULL WHERE channel_id=$1",cid)
+            await c.execute("UPDATE vp_deals SET status='cancelled',decided_at=now() WHERE status='pending' AND (channel_a_id=$1 OR channel_b_id=$1)",cid)
+            await c.execute("""UPDATE post_queue SET status='failed',error='Channel removed' WHERE status='waiting_publish'
+                AND deal_id IN (SELECT id FROM vp_deals WHERE channel_a_id=$1 OR channel_b_id=$1)""",cid)
+            await c.execute("""UPDATE vp_deals d SET status='cancelled',completed_at=now() WHERE status='approved'
+                AND (channel_a_id=$1 OR channel_b_id=$1) AND NOT EXISTS (SELECT 1 FROM post_queue q WHERE q.deal_id=d.id
+                AND q.status IN ('waiting_publish','publishing','published'))""",cid)
+            return await c.fetchval("SELECT max(scheduled_delete_at) FROM post_queue WHERE target_channel_id=$1 AND status='published'",cid)
+
+    async def ban(self,admin,user,banned):
+        if banned:
+            await self.pool.execute('INSERT INTO banned_users(user_id,banned_by) VALUES($1,$2) ON CONFLICT DO NOTHING',user,admin)
+            self.banned.add(user)
+            for ch in await self.pool.fetch('SELECT id FROM channels WHERE owner_id=$1 AND deleted_at IS NULL',user):
+                await self.remove_channel(ch['id'])
+        else:
+            await self.pool.execute('DELETE FROM banned_users WHERE user_id=$1',user)
+            self.banned.discard(user)
+
+    async def overview(self):
+        """Everything registered, with who registered it (admin only)."""
+        channels=await self.pool.fetch('''SELECT c.*,u.username AS o_username,u.first_name AS o_first,u.last_name AS o_last,
+              coalesce(a.enabled,false) AS auto_enabled,
+              (SELECT count(*) FROM vp_deals d WHERE d.channel_a_id=c.id OR d.channel_b_id=c.id) AS deals_total
+            FROM channels c LEFT JOIN users u ON u.user_id=c.owner_id LEFT JOIN autopilot a ON a.channel_id=c.id
+            WHERE c.deleted_at IS NULL ORDER BY c.owner_id,c.id''')
+        stats=await self.pool.fetchrow('''SELECT (SELECT count(*) FROM users) AS users,
+            (SELECT count(DISTINCT owner_id) FROM channels WHERE deleted_at IS NULL) AS owners,
+            (SELECT count(*) FROM channels WHERE deleted_at IS NULL) AS channels,
+            (SELECT count(*) FROM channels WHERE deleted_at IS NULL AND is_active) AS active,
+            (SELECT count(*) FROM vp_deals) AS deals,(SELECT count(*) FROM banned_users) AS banned''')
+        banned=await self.pool.fetch('''SELECT b.user_id,u.username,u.first_name,u.last_name FROM banned_users b
+            LEFT JOIN users u ON u.user_id=b.user_id ORDER BY b.banned_at DESC''')
+        return channels,stats,banned

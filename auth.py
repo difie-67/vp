@@ -4,7 +4,8 @@ import json
 import time
 from urllib.parse import parse_qsl
 
-def validate_init_data(raw,token,now=None):
+def validate_init(raw,token,now=None):
+    """Verified Telegram initData -> the user dict (id, names, username)."""
     if not raw or len(raw)>16384:
         raise ValueError('Missing initData')
     pairs=parse_qsl(raw,keep_blank_values=True,strict_parsing=True)
@@ -24,4 +25,7 @@ def validate_init_data(raw,token,now=None):
     user=json.loads(data['user'])
     if type(user['id']) is not int or user['id']<=0:
         raise ValueError('Invalid user')
-    return user['id']
+    return user
+
+def validate_init_data(raw,token,now=None):
+    return validate_init(raw,token,now)['id']

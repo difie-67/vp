@@ -7,14 +7,14 @@ import mimetypes
 from pathlib import Path
 from aiohttp import web
 from database import DomainError
-from auth import validate_init_data
+from auth import validate_init
 from matching import parse_words
 from linkpreview import fetch_image
 from datetime import datetime,timedelta,timezone,time as dtime
 from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 from autopilot import next_slot
 from schedule import when_text
-from telegram_service import send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
+from telegram_service import notify,send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
 from aiogram.exceptions import TelegramAPIError,TelegramBadRequest
 
 log=logging.getLogger(__name__)
@@ -26,18 +26,28 @@ def response(value,status=200):
 EMOJI={}   # custom emoji id -> {'t':'img'|'video','u':data URL}
 PHOTOS={}  # file_id -> (bytes, content_type); small in-memory cache for card backgrounds
 
-def public(ch,user=None):
+def public(ch,user=None,owners=None):
     d={k:ch[k] for k in ('id','title','username','subs_count','tags','dni_words','min_subs','vp_duration_hours','post_interval_minutes','is_active')}
     pic=ch['promo_photo_id'] or ch['promo_link']
     ents=ch['promo_entities']
     d.update(rt_url=post_url(ch),rt_text=ch['promo_text'] or '',rt_media=ch['promo_media'],
              rt_entities=json.loads(ents) if isinstance(ents,str) else (ents or []),rt_synced=ents is not None,
              photo=hashlib.md5(pic.encode()).hexdigest()[:10] if pic else None,
-             own=user is not None and ch['owner_id']==user,
+             own=user is not None and ch['owner_id']==user,show_owner=ch['show_owner'],admin=owner_card(ch,owners),
              auto='auto_enabled' in ch.keys() and bool(ch['auto_enabled']),
              policy={'mode':ch['accept_mode'],'days':list(ch['window_days']),'from':ch['window_from'].strftime('%H:%M'),
                      'to':ch['window_to'].strftime('%H:%M'),'tz':ch['tz'],'set':ch['policy_set']})
     return d
+
+def owner_card(ch,owners):
+    """Owner profile — only when the owner chose to show it on this card."""
+    u=ch['show_owner'] and owners and owners.get(ch['owner_id'])
+    if not u: return None
+    return {'name':' '.join(x for x in (u['first_name'],u['last_name']) if x) or None,'username':u['username']}
+
+async def pubs(r,rows):
+    owners=await r.app['db'].owners(rows)
+    return [public(x,r['user'],owners) for x in rows]
 
 def parse_policy(p):
     """Client policy dict -> validated tuple (mode, days, from, to, tz)."""
@@ -67,10 +77,15 @@ async def api_auth(req,handler):
     if not req.path.startswith('/api/'):
         return await handler(req)
     try:
-        req['user']=validate_init_data(req.headers.get('X-Telegram-Init-Data',''),req.app['config'].token)
+        tg=validate_init(req.headers.get('X-Telegram-Init-Data',''),req.app['config'].token)
+        req['user']=tg['id']
     except (ValueError,TypeError,KeyError):
         return response({'error':'Откройте приложение из Telegram заново.'},401)
+    db=req.app['db']
+    if req['user'] in db.banned and req['user'] not in req.app['config'].admin_ids:
+        return response({'error':'Доступ закрыт администратором.'},403)
     try:
+        await db.touch_user(req['user'],tg.get('username'),tg.get('first_name'),tg.get('last_name'))
         return await handler(req)
     except DomainError as e:
         return response({'error':str(e)},409)
@@ -100,7 +115,7 @@ async def admin_mode(r):
     return response({'admin_mode':data['enabled']})
 
 async def channels(r):
-    return response([public(x,r['user']) for x in await r.app['db'].channels(r['user'])])
+    return response(await pubs(r,await r.app['db'].channels(r['user'])))
 
 async def create_channel(r):
     d=await r.json()
@@ -108,7 +123,7 @@ async def create_channel(r):
     ref,mid=parse_post_link(d['post_link'])
     bot,db=r.app['bot'],r.app['db']
     chat,count=await inspect_channel(bot,ref,r['user'])
-    existing=await db.pool.fetchval('SELECT owner_id FROM channels WHERE tg_channel_id=$1',chat.id)
+    existing=await db.pool.fetchval('SELECT owner_id FROM channels WHERE tg_channel_id=$1 AND deleted_at IS NULL',chat.id)
     if existing not in (None,r['user']):
         raise DomainError('Канал уже зарегистрирован другим администратором.')
     promo=await fetch_promo(bot,r['user'],chat.id,mid)
@@ -119,7 +134,7 @@ async def create_channel(r):
 
 async def candidates(r):
     rows=await r.app['db'].candidates(r['user'],int(r.match_info['cid']),await admin_flag(r))
-    return response([public(x,r['user']) for x in rows])
+    return response(await pubs(r,rows))
 
 async def swipe(r):
     data=await r.json()
@@ -182,8 +197,9 @@ async def get_autopilot(r):
     ap=await db.autopilot(cid)
     view=autopilot_view(ap) if ap else {'enabled':False,'weekdays':[3],'time':'17:00','tz':None,'quota':5,'gap':30,'next_run':None}
     deals=await db.auto_deals(cid)
-    view['ready']=[dict(public(x,r['user']),deal_id=x['deal_id']) for x in deals if x['status']=='approved']
-    view['waiting']=[dict(public(x,r['user']),deal_id=x['deal_id']) for x in deals if x['status']=='pending']
+    owners=await db.owners(deals)
+    view['ready']=[dict(public(x,r['user'],owners),deal_id=x['deal_id']) for x in deals if x['status']=='approved']
+    view['waiting']=[dict(public(x,r['user'],owners),deal_id=x['deal_id']) for x in deals if x['status']=='pending']
     return response(view)
 
 async def put_autopilot(r):
@@ -212,13 +228,14 @@ async def put_autopilot(r):
 
 async def history(r):
     rows=await r.app['db'].history(r['user'],int(r.match_info['cid']),await admin_flag(r))
-    return response([public(x,r['user']) for x in rows])
+    return response(await pubs(r,rows))
 
 async def deals(r):
     db=r.app['db']
     rows=await db.deals(r['user'])
     chans={x['id']:x for x in await db.pool.fetch('SELECT * FROM channels WHERE id=ANY($1)',
         list({i for d in rows for i in (d['channel_a_id'],d['channel_b_id'])}))}
+    owners=await db.owners(list(chans.values()))
     posts={}
     for p in await db.pool.fetch('''SELECT q.deal_id,q.status,q.scheduled_publish_at,q.published_at,q.scheduled_delete_at,ch.title
         FROM post_queue q JOIN channels ch ON ch.id=q.target_channel_id WHERE deal_id=ANY($1) ORDER BY q.id''',[d['id'] for d in rows]):
@@ -228,7 +245,7 @@ async def deals(r):
         incoming=d['b_owner']==r['user']
         item={k:d[k] for k in ('id','status','a_title','b_title','a_duration','b_duration','created_at')}
         # partner = the other side of the deal; for incoming requests it is the candidate (channel A)
-        item.update(auto=d['auto'],queued=d['queued_at'] is not None,incoming=incoming,partner=public(chans[d['channel_a_id' if incoming else 'channel_b_id']],r['user']),
+        item.update(auto=d['auto'],queued=d['queued_at'] is not None,incoming=incoming,partner=public(chans[d['channel_a_id' if incoming else 'channel_b_id']],r['user'],owners),
                     mine=public(chans[d['channel_b_id' if incoming else 'channel_a_id']],r['user']),posts=posts.get(d['id'],[]))
         results.append(item)
     return response(results)
@@ -269,6 +286,8 @@ async def settings(r):
     await db.update_settings(r['user'],cid,tags,dni,minimum,duration,interval,d['active'])
     if d.get('policy'):
         await db.set_policy(r['user'],cid,*parse_policy(d['policy']))
+    if type(d.get('show_owner')) is bool:
+        await db.pool.execute('UPDATE channels SET show_owner=$2 WHERE id=$1',cid,d['show_owner'])
     return response(public(await db.owned(r['user'],cid),r['user']))
 
 async def put_policy(r):
@@ -276,6 +295,49 @@ async def put_policy(r):
     cid=int(r.match_info['cid'])
     await r.app['db'].set_policy(r['user'],cid,*parse_policy(d))
     return response(public(await r.app['db'].owned(r['user'],cid),r['user']))
+
+async def delete_channel(r):
+    db=r.app['db']
+    cid=int(r.match_info['cid'])
+    await db.owned(r['user'],cid)
+    until=await db.remove_channel(cid)
+    return response({'ok':True,'keep_bot_until':until})
+
+def require_admin(r):
+    if r['user'] not in r.app['config'].admin_ids:
+        raise DomainError('Только для администраторов.')
+
+def person(u,uid):
+    return {'id':uid,'name':' '.join(x for x in (u and u['first_name'],u and u['last_name']) if x) or None,'username':u and u['username']}
+
+async def admin_overview(r):
+    require_admin(r)
+    channels,stats,banned=await r.app['db'].overview()
+    rows=[]
+    for c in channels:
+        d=public(c,r['user'])
+        d.update(owner=person({'first_name':c['o_first'],'last_name':c['o_last'],'username':c['o_username']},c['owner_id']),
+                 deals=c['deals_total'],rt_text=(c['promo_text'] or '')[:160],rt_entities=[])
+        rows.append(d)
+    return response({'stats':dict(stats),'channels':rows,'banned':[person(b,b['user_id']) for b in banned]})
+
+async def admin_delete_channel(r):
+    require_admin(r)
+    db=r.app['db']
+    ch=await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1 AND deleted_at IS NULL',int(r.match_info['cid']))
+    if not ch: raise DomainError('Визитка не найдена.')
+    await db.remove_channel(ch['id'])
+    await notify(r.app['bot'],ch['owner_id'],f"Администратор удалил визитку «{ch['title']}» из бота.")
+    return response({'ok':True})
+
+async def admin_ban(r):
+    require_admin(r)
+    d=await r.json()
+    uid,banned=int(d['user_id']),d['banned']
+    if type(banned) is not bool or uid<=0: raise ValueError()
+    if uid in r.app['config'].admin_ids: raise DomainError('Администратора заблокировать нельзя.')
+    await r.app['db'].ban(r['user'],uid,banned)
+    return response({'ok':True})
 
 def routes(app):
     app.router.add_get('/',index)
@@ -292,6 +354,10 @@ def routes(app):
     app.router.add_put('/api/channels/{cid}/autopilot',put_autopilot)
     app.router.add_post('/api/channels/{cid}/swipe',swipe)
     app.router.add_put('/api/channels/{cid}',settings)
+    app.router.add_delete('/api/channels/{cid}',delete_channel)
+    app.router.add_get('/api/admin/overview',admin_overview)
+    app.router.add_delete('/api/admin/channels/{cid}',admin_delete_channel)
+    app.router.add_post('/api/admin/ban',admin_ban)
     app.router.add_put('/api/channels/{cid}/policy',put_policy)
     app.router.add_get('/api/deals',deals)
     app.router.add_post('/api/deals/{did}/decision',decision)

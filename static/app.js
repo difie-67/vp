@@ -18,32 +18,31 @@ const $=s=>document.querySelector(s);
 const content=$('#content'),errorBox=$('#error');
 
 /* ---------- art: mascot, icons ---------- */
-const MOODS={
-  think:{pupil:[2,-3],lid:true,mouth:'M52 106q8 3 16 0',arms:'<path d="M34 112q-8 10 4 18M84 98q14-14 22-30" stroke="#c7ff1f" stroke-width="10" fill="none" stroke-linecap="round"/><circle cx="108" cy="64" r="7" fill="#c7ff1f"/>'},
-  cheer:{pupil:[0,1],lid:false,mouth:'M50 104q10 12 20 0z',arms:'<path d="M28 104Q10 90 14 54M92 104q18-14 14-50" stroke="#c7ff1f" stroke-width="10" fill="none" stroke-linecap="round"/><circle cx="14" cy="48" r="8" fill="#c7ff1f"/><circle cx="106" cy="48" r="8" fill="#c7ff1f"/>'},
-  smug:{pupil:[-3,0],lid:true,mouth:'M50 104q10 6 20 -2',arms:''},
-};
-function mascot(mood='smug',cls=''){
-  const m=MOODS[mood],[px,py]=m.pupil;
-  const eye=cx=>`<ellipse cx="${cx}" cy="76" rx="12" ry="10" fill="#fff"/><circle cx="${cx+px}" cy="${76+py}" r="4.6" fill="#10130a"/>`+
-    (m.lid?`<path d="M${cx-13} 75.5a13 11 0 0 1 26 0z" fill="#c7ff1f" stroke="#10130a" stroke-width="2.6" stroke-linejoin="round"/>`:'');
-  return raw(`<svg viewBox="-4 0 128 154" class="mascot" aria-hidden="true">${m.arms}
-    <path d="M42 138v12M78 138v12" stroke="#10130a" stroke-width="9" stroke-linecap="round" opacity=".001"/>
-    <path d="M60 4 86 52c9 15 11 34 9 56l2 20c1 10-6 14-16 14H39c-10 0-17-4-16-14l2-20c-2-22 0-41 9-56Z" fill="#c7ff1f"/>
-    <ellipse cx="32" cy="96" rx="9" ry="4.5" transform="rotate(-18 32 96)" fill="#8fc200" opacity=".75"/><ellipse cx="90" cy="112" rx="9" ry="4.5" transform="rotate(14 90 112)" fill="#8fc200" opacity=".75"/>
-    ${eye(44)}${eye(76)}<path d="${m.mouth}" fill="${mood==='cheer'?'#10130a':'none'}" stroke="#10130a" stroke-width="3" stroke-linecap="round"/>
-    <path d="M44 146v8M76 146v8" stroke="#c7ff1f" stroke-width="10" stroke-linecap="round"/></svg>`,'');
-}
+const mascot=(mood='smug')=>h('img',{class:'mascot',src:`/static/mascot/${mood}.webp`,alt:'',draggable:'false'});
 const PIXEL_ARROW='<svg class="px" viewBox="0 0 16 12" aria-hidden="true"><path d="M0 5h12V3h2v2h-2V3h-2V1h2v2h2v2h2v2h-2v2h-2v2h-2V9h2V7h-2v2H0z" fill="currentColor"/></svg>';
+
+/* pixel icons: drawn on a grid, so they stay crisp at any size */
+const pix=rows=>{const H=rows.length,W=rows[0].length;let d='';
+  rows.forEach((r,y)=>{for(let x=0;x<W;x++)if(r[x]==='#')d+=`M${x} ${y}h1v1h-1z`});
+  return `<svg viewBox="0 0 ${W} ${H}" shape-rendering="crispEdges" aria-hidden="true"><path d="${d}"/></svg>`};
+const grid=(W,H,fn)=>Array.from({length:H},(_,y)=>Array.from({length:W},(_,x)=>fn(x,y)?'#':'.').join(''));
+const ringAt=(cx,cy,r,t=.8)=>(x,y)=>Math.abs(Math.hypot(x-cx,y-cy)-r)<t;
 const I={
-  close:'<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
-  heart:'<svg viewBox="0 0 24 24"><path d="M12 20S4 14.7 4 9.2A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 20 9.2C20 14.7 12 20 12 20Z"/></svg>',
-  ban:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m6.5 6.5 11 11"/></svg>',
-  check:'<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
-  chev:'<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',
-  plus:'<svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>',
-  clock:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg>',
+  search:pix(['..#####......','.#######.....','##.....##....','##.....##....','##.....##....','##.....##....','##.....##....','.#######.....','..#####.##...','.......####..','........####.','.........####','..........###']),
+  deals:pix(['##############','#............#','##..........##','#.##......##.#','#..###..###..#','#....####....#','#............#','#............#','##############']),
+  channels:pix(grid(14,13,(x,y)=>(x<=3&&Math.abs(y-6)<=1.6)||(x>=3&&x<=10&&Math.abs(y-6)<=1.6+(x-3)*.5)||(x===12&&Math.abs(y-6)<=5.1)||(x>=2&&x<=3&&y>=8&&y<=11))),
+  refresh:pix(grid(13,13,(x,y)=>{const a=Math.atan2(y-6.5,x-6.5);return ringAt(6,6.5,4.7)(x,y)&&!(a>-1.25&&a<-.25)})
+    .map((r,y)=>y===1?r.slice(0,9)+'###'+r.slice(12):y===2?r.slice(0,10)+'##'+r.slice(12):y===3?r.slice(0,11)+'#'+r.slice(12):r)),
+  close:pix(grid(10,10,(x,y)=>Math.abs(x-y)<=.6||Math.abs(x+y-9)<=.6||(Math.abs(x-y)<=1.1&&x>0&&x<9&&y>0&&y<9)||(Math.abs(x+y-9)<=1.1&&x>0&&x<9&&y>0&&y<9))),
+  heart:pix(['.###...###.','#####.#####','###########','###########','.#########.','..#######..','...#####...','....###....','.....#.....']),
+  ban:pix(grid(13,13,(x,y)=>ringAt(6,6,5.3)(x,y)||Math.abs(x-y)<=1.1&&x>=2&&x<=10)),
+  check:pix(['.........##','........###','#......###.','##....###..','.##..###...','..#####....','...###.....','....#......']),
+  plus:pix(grid(11,11,(x,y)=>(x>=4&&x<=6)||(y>=4&&y<=6))),
+  clock:pix(grid(13,13,(x,y)=>ringAt(6,6,5.4)(x,y)||(x===6&&y>=2&&y<=6)||(y===6&&x>=6&&x<=9))),
+  chev:pix(['#.....#','##...##','.##.##.','..###..','...#...']),
 };
+
+document.querySelectorAll('[data-ico]').forEach(n=>n.innerHTML=I[n.dataset.ico].replace('<svg','<svg fill="currentColor"'));
 
 /* ---------- state & transport ---------- */
 const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,dealsChannel:null,searchMode:{},busy:false,epoch:0,queue:Promise.resolve()};
@@ -148,7 +147,7 @@ function richText(text,ents){
 const tiles=(items,cls='')=>h('div',{class:'tiles'},items.length?items.map(x=>h('span',{class:'tile '+cls},x)):h('span',{class:'tile none'},'—'));
 const heading=(title,sub)=>h('div',{class:'fade intro'},h('h1',{class:'title'},title),sub&&h('p',{class:'sub'},sub));
 const btn=(label,cls,fn,arrow)=>{const b=h('button',{type:'button',class:'btn '+cls,onclick:fn},label);if(arrow)b.append(raw(PIXEL_ARROW));return b};
-function empty(mood,title,text,action){return h('div',{class:'empty glass fade'},mascot(mood),h('h2',{},title),h('p',{},text),action)}
+function empty(mood,title,text,action){return h('div',{class:'empty fade'},mascot(mood),h('h2',{},title),h('p',{},text),action)}
 const KIND={photo:'фото',video:'видео',animation:'гиф',document:'файл',audio:'аудио',voice:'голосовое',sticker:'стикер'};
 function openPost(ch){return h('a',{class:'link',href:ch.rt_url,target:'_blank',rel:'noopener',onclick:ev=>{ev.stopPropagation();if(tg?.openTelegramLink){ev.preventDefault();tg.openTelegramLink(ch.rt_url)}}},'открыть ↗')}
 // picture of the post at its own proportions: nothing is cropped
@@ -176,12 +175,19 @@ function businessCard(ch,{badge,status,terms,cls='',footer}={}){
     h('header',{class:'bc-head'+(ch.photo?'':' with-mascot')},
       h('div',{class:'bc-id'},
         h('div',{class:'bc-badges'},status,badge&&h('span',{class:'badge'},badge),ch.own&&h('span',{class:'badge test'},'ваш · тест')),
-        h('h2',{},ch.title),ch.username&&h('div',{class:'handle'},'@'+ch.username)),
+        h('h2',{},ch.title),ch.username&&h('div',{class:'handle'},'@'+ch.username),ownerLine(ch)),
       ch.photo?null:mascot('smug')),
     factsLine(ch),post(ch),
     h('div',{class:'rules'},h('div',{class:'cap'},'Тематика'),tiles(ch.tags),
       ch.dni_words.length?[h('div',{class:'cap'},'Не рекламирует'),tiles(ch.dni_words,'no')]:null),
     terms&&h('div',{class:'terms'},terms),footer);
+}
+function ownerLine(ch){
+  const a=ch.admin;if(!a)return null;
+  const label=a.name||(a.username?'@'+a.username:'владелец');
+  if(!a.username)return h('div',{class:'owner'},'админ · '+label);
+  const href='https://t.me/'+a.username;
+  return h('div',{class:'owner'},'админ · ',h('a',{href,target:'_blank',rel:'noopener',onclick:ev=>{ev.stopPropagation();if(tg?.openTelegramLink){ev.preventDefault();tg.openTelegramLink(href)}}},label));
 }
 const statusPill=(on,onText,offText)=>h('span',{class:'pill'+(on?' on':'')},on?onText:offText);
 
@@ -273,6 +279,7 @@ async function render(){
   document.querySelectorAll('nav button').forEach(n=>n.classList.toggle('on',n.dataset.tab===S.tab));
   if(S.view)tg?.BackButton?.show();else tg?.BackButton?.hide();
   window.scrollTo(0,0);
+  if(S.view?.name==='admin')return adminScreen(my);
   if(S.view?.name==='history')return historyScreen(my);
   if(S.view?.name==='add')return content.append(addScreen());
   if(S.view?.name==='edit')return content.append(editScreen(S.channels.find(c=>c.id===S.view.id)));
@@ -310,7 +317,7 @@ async function searchScreen(my){
 function policyQuestion(own){
   const ed=policyEditor(own.policy);
   const save=btn('Сохранить и искать','lime block',()=>run(async()=>{replaceChannel(await api(`/channels/${own.id}/policy`,'PUT',ed.value()));await render()}));
-  return h('div',{class:'glass card stack fade'},h('div',{},h('h2',{class:'q-title'},'Когда публиковать чужие посты у вас?'),
+  return h('div',{class:'stack fade'},h('div',{},h('h2',{class:'q-title'},'Когда публиковать чужие посты у вас?'),
     h('p',{class:'muted small'},`Один вопрос перед поиском для «${own.title}». Когда ваши заявки одобряют, пост партнёра может выйти сразу — или только в удобные дни и часы, чтобы не завалить канал в день контента. Потом можно изменить в настройках канала.`)),ed,save);
 }
 
@@ -344,12 +351,12 @@ async function autoScreen(own,my){
   const sw=h('button',{type:'button',class:'switch'+(enabled?' on':''),role:'switch','aria-checked':String(enabled),'aria-label':'Автопилот',
     onclick:()=>run(()=>save(!enabled))});
   const ready=ap.ready.length,pct=Math.min(100,Math.round(ready/ap.quota*100));
-  const status=h('div',{class:'glass card auto-status'},
+  const status=h('div',{class:'auto-status'},
     h('div',{class:'auto-head'},h('div',{},h('h2',{},'Автопилот'),h('small',{},enabled?'ищет партнёров и отправляет заявки сам':'выключен — работает ручной режим')),sw),
     enabled&&h('div',{class:'slot'},h('span',{class:'cap'},'Ближайший слот'),h('b',{},slotText(ap.next_run))),
     h('div',{class:'meter'},h('i',{style:`width:${pct}%`})),
     h('div',{class:'meter-text'},h('span',{},h('b',{},ready),' из ',h('b',{},ap.quota),' готовы к публикации'),h('span',{},ap.waiting.length+' ждут ответа')));
-  const form=h('form',{class:'glass card auto-form'},
+  const form=h('form',{class:'auto-form'},
     fieldBlock('Дни',dayRow,'Например, только четверг — раз в неделю.'),
     fieldBlock('Время публикации',time),fieldBlock('Норма партнёров',quota,'Сколько партнёров нужно найти к слоту.'),
     fieldBlock('Промежуток между постами, мин',gap,'Пауза между РТ-постами партнёров в вашем канале.'),
@@ -361,8 +368,8 @@ async function autoScreen(own,my){
     h('p',{},'Принятые заявки откладываются до ближайшего слота. В слот бот публикует РТ-посты партнёров у вас с заданным промежутком, ваш пост выходит у них.'),
     h('p',{},'Если норма не набралась, бот добирает партнёров по мере появления, а в слот публикует всё найденное и присылает отчёт. Заявки без ответа больше 3 дней освобождают место.'));
   const lists=h('div',{class:'stack'},
-    ap.ready.length?h('div',{class:'glass card'},h('div',{class:'cap'},'Готовы к слоту'),ap.ready.map(c=>miniRow(c,'принял'))):null,
-    ap.waiting.length?h('div',{class:'glass card'},h('div',{class:'cap'},'Ждут ответа'),ap.waiting.map(c=>miniRow(c,'заявка отправлена'))):null);
+    ap.ready.length?h('div',{class:'plain-list'},h('div',{class:'cap'},'Готовы к слоту'),ap.ready.map(c=>miniRow(c,'принял'))):null,
+    ap.waiting.length?h('div',{class:'plain-list'},h('div',{class:'cap'},'Ждут ответа'),ap.waiting.map(c=>miniRow(c,'заявка отправлена'))):null);
   holder.replaceChildren(h('div',{class:'stack fade'},status,form,lists,how));
 }
 
@@ -434,7 +441,7 @@ function dealsScreen(){
   out.push(h('div',{class:'chiprow'},
     chans.map(c=>{const n=pendingFor(c.id).length;return h('button',{class:'pick'+(c.id===sel?' on':''),onclick:()=>{S.dealsChannel=c.id;render()}},c.title,n?h('b',{class:'n'},n):null)}),
     h('button',{class:'pick'+(sel==='all'?' on':''),onclick:()=>{S.dealsChannel='all';render()}},'Все каналы')));
-  out.push(h('div',{class:'for-channel glass'},h('span',{class:'cap'},sel==='all'?'заявки':'заявки для канала'),
+  out.push(h('div',{class:'for-channel'},h('span',{class:'cap'},sel==='all'?'заявки':'заявки для канала'),
     h('div',{class:'big'},own?own.title:'Все каналы'),
     own&&h('small',{},pending.length?`${pending.length} ждут вашего решения`:'новых заявок нет')));
   const mine=sel==='all'?S.deals:S.deals.filter(d=>d.mine.id===sel);
@@ -444,7 +451,7 @@ function dealsScreen(){
       items:pending,labels:{right:'Беру',left:'Нет'},hint:'вправо — принять · влево — отклонить',
       render:d=>businessCard(d.partner,{badge:d.auto?'заявка автопилота':'заявка',cls:'swipe',terms:[h('b',{},'Условия. '),`Ваш пост в «${d.partner.title}» — ${d.a_duration} ч, пост партнёра у вас — ${d.b_duration} ч.`]}),
       actions:[{id:'no',dir:'left',label:'Отклонить',icon:I.close,cls:'no'},
-               {id:'later',dir:'right',aux:true,label:'Отложить',icon:I.clock,cls:'sm later',prompt:d=>askWhen(d.mine)},
+               ...(own.policy.mode==='asap'?[{id:'later',dir:'right',aux:true,label:'Отложить',icon:I.clock,cls:'sm later',prompt:d=>askWhen(d.mine)}]:[]),
                {id:'yes',dir:'right',label:'Принять',icon:I.check,cls:'big'}],
       empty:()=>empty('cheer','Все разобраны','Новых входящих заявок для этого канала нет.',btn('Весь список','line',()=>{S.dealsMode='list';render()})),
       onPick:(d,action,_,at)=>enqueue(()=>answer(d,action!=='no',at)),
@@ -461,7 +468,7 @@ function dealsScreen(){
     const more=btn('Визитка партнёра ↓','line block',()=>{const c=card.querySelector('.card');if(c){c.remove();more.textContent='Визитка партнёра ↓'}else{more.after(businessCard(p,{cls:'inline'}));more.textContent='Свернуть визитку ↑'}});
     card.append(more);
     if(d.incoming&&d.status==='pending')card.append(h('div',{class:'row three'},
-      btn('Отклонить','line',()=>decide(d,false)),btn('Отложить','line',()=>decide(d,true,true)),btn('Принять','lime',()=>decide(d,true))));
+      btn('Отклонить','line',()=>decide(d,false)),d.mine.policy.mode==='asap'?btn('Отложить','line',()=>decide(d,true,true)):null,btn('Принять','lime',()=>decide(d,true))));
     if(d.posts.length)card.append(h('div',{class:'timeline'},d.posts.map(x=>h('div',{},h('b',{},x.title+' · '+(POST_STATUS[x.status]||x.status)),
       h('div',{},'публикация '+time(x.published_at||x.scheduled_publish_at)+' · удаление '+time(x.scheduled_delete_at))))));
     list.append(card);
@@ -481,12 +488,12 @@ function channelsScreen(){
     status:[statusPill(c.is_active,'в поиске','пауза'),c.auto?h('span',{class:'badge'},'автопилот'):null],
     footer:btn('Настроить визитку','line block',()=>openEdit(c.id))}));
   list.append(h('button',{class:'add-tile',onclick:openAdd},raw(I.plus),'Добавить канал',h('small',{},'без выхода из приложения')));
-  if(S.me.admin_available)list.append(adminBox());
+  if(S.me.admin_available)list.append(adminBox(),btn('Админ-панель: все визитки и пользователи','line block',()=>{S.view={name:'admin'};render()}));
   return [...out,list];
 }
 function adminBox(){
   const on=!!S.me.admin_mode;
-  return h('div',{class:'glass card admin-box'},h('div',{},h('b',{},'Админ-режим'),h('small',{},'Не фильтровать каналы по владельцу: ваши собственные каналы матчатся друг с другом — для проверки механики одним аккаунтом.')),
+  return h('div',{class:'admin-box'},h('div',{},h('b',{},'Админ-режим'),h('small',{},'Не фильтровать каналы по владельцу: ваши собственные каналы матчатся друг с другом — для проверки механики одним аккаунтом.')),
     h('button',{class:'switch'+(on?' on':''),role:'switch','aria-checked':String(on),'aria-label':'Админ-режим',onclick:()=>run(async()=>{
       await api('/admin_mode','POST',{enabled:!on});toast(!on?'Админ-режим включён':'Админ-режим выключен');await load()})}));
 }
@@ -539,7 +546,7 @@ function addScreen(){
   const bot=S.me.bot?'@'+S.me.bot:'бота';
   const submit=h('button',{type:'submit',class:'btn lime block'},'Проверить и добавить');
   const form=h('form',{class:'fade'},
-    h('div',{class:'glass card steps'},h('div',{},h('b',{},'1'),h('span',{},'Добавьте '+bot+' в администраторы канала с правами «публикация» и «удаление сообщений».')),
+    h('div',{class:'steps'},h('div',{},h('b',{},'1'),h('span',{},'Добавьте '+bot+' в администраторы канала с правами «публикация» и «удаление сообщений».')),
       h('div',{},h('b',{},'2'),h('span',{},'Скопируйте ссылку на ваш РТ-пост (одиночное сообщение): «Копировать ссылку» на посте.')),
       h('div',{},h('b',{},'3'),h('span',{},'Вставьте её сюда — канал определится по ссылке.'))),
     fieldBlock('Ссылка на РТ-пост',link,'Канал и пост проверятся автоматически.'),...nodes,submit,
@@ -549,6 +556,15 @@ function addScreen(){
       toast('Канал добавлен');S.view=null;S.tab='channels';await load()}finally{submit.disabled=false;submit.textContent='Проверить и добавить'}})};
   return h('div',{},heading('Новый канал','Всё делается здесь — в чат возвращаться не нужно.'),form);
 }
+const confirmAsk=text=>new Promise(res=>tg?.showConfirm?tg.showConfirm(text,res):res(window.confirm(text)));
+async function removeChannel(c){
+  if(!await confirmAsk(`Удалить «${c.title}» из бота? Визитка пропадёт из поиска, открытые заявки и автопилот закроются.`))return;
+  run(async()=>{
+    const res=await api('/channels/'+c.id,'DELETE');
+    toast(res.keep_bot_until?`Канал удалён. Бота из админов уберите после ${time(res.keep_bot_until)} — он ещё снимет посты партнёров`:'Канал удалён. Бота из админов можно убрать');
+    S.view=null;await load();
+  });
+}
 function editScreen(c){
   if(!c){S.view=null;return h('div')}
   const {f,nodes}=rulesFields(c);
@@ -556,17 +572,44 @@ function editScreen(c){
   const link=input('url',null,{placeholder:'https://t.me/'+(c.username||'канал')+'/456',inputmode:'url'});
   let on=c.is_active;
   const active=h('button',{type:'button',class:'switch'+(on?' on':''),role:'switch','aria-checked':String(on),onclick:()=>{on=!on;active.classList.toggle('on',on);active.setAttribute('aria-checked',String(on))}});
+  let shown=c.show_owner;
+  const showOwner=h('button',{type:'button',class:'switch'+(shown?' on':''),role:'switch','aria-checked':String(shown),'aria-label':'Показывать меня как админа',onclick:()=>{shown=!shown;showOwner.classList.toggle('on',shown);showOwner.setAttribute('aria-checked',String(shown))}});
   const save=h('button',{type:'submit',class:'btn lime block'},'Сохранить');
   const form=h('form',{class:'fade'},
     fieldBlock('Заменить РТ-пост (ссылка)',link,'Оставьте пустым, чтобы не менять. Пост — из этого же канала.'),
     ...nodes,fieldBlock('Интервал между публикациями, мин',interval),
-    h('div',{class:'glass card admin-box'},h('div',{},h('b',{},'Участвую в поиске'),h('small',{},'Выключите, чтобы поставить визитку на паузу.')),active),
-    save,btn('Назад','line block',()=>{S.view=null;render()}),
+    h('div',{class:'admin-box'},h('div',{},h('b',{},'Участвую в поиске'),h('small',{},'Выключите, чтобы поставить визитку на паузу.')),active),
+    h('div',{class:'admin-box'},h('div',{},h('b',{},'Показывать меня как админа'),h('small',{},'Другие увидят в визитке ваше имя и ссылку на профиль. По умолчанию скрыто.')),showOwner),
+    save,btn('Назад','line block',()=>{S.view=null;render()}),btn('Удалить канал из бота','danger block',()=>removeChannel(c)),
     h('div',{class:'cap preview-cap'},'Так визитку видят другие'),businessCard(c));
   form.onsubmit=ev=>{ev.preventDefault();save.disabled=true;save.textContent='Сохраняю…';
-    run(async()=>{try{replaceChannel(await api('/channels/'+c.id,'PUT',{tags:f.tags.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),interval:Number(interval.value),active:on,post_link:link.value,policy:f.policy.value()}));
+    run(async()=>{try{replaceChannel(await api('/channels/'+c.id,'PUT',{tags:f.tags.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),interval:Number(interval.value),active:on,show_owner:shown,post_link:link.value,policy:f.policy.value()}));
       toast('Сохранено');S.view=null;await render()}finally{save.disabled=false;save.textContent='Сохранить'}})};
   return h('div',{},heading('Визитка канала',c.title),form);
+}
+
+/* ---------- admin panel ---------- */
+const who=u=>[u.name,u.username&&'@'+u.username].filter(Boolean).join(' · ')||'профиль неизвестен';
+async function adminScreen(my){
+  content.append(heading('Админ-панель','Все визитки в боте и те, кто их зарегистрировал.'));
+  const holder=h('div',{},h('div',{class:'skeleton',style:'height:200px'}));content.append(holder);
+  let ov;try{ov=await api('/admin/overview')}catch(err){holder.remove();return showError(err.message)}
+  if(my!==S.epoch)return;
+  const st=ov.stats,cell=(n,l)=>h('div',{},h('b',{},n),h('small',{},l));
+  const act=(fn,msg)=>run(async()=>{await fn();toast(msg);await render()});
+  const idBox=input('number',null,{placeholder:'Telegram ID',min:1,inputmode:'numeric'});
+  const byOwner=new Map();for(const c of ov.channels){if(!byOwner.has(c.owner.id))byOwner.set(c.owner.id,[]);byOwner.get(c.owner.id).push(c)}
+  const owners=[...byOwner].map(([id,list])=>h('section',{class:'owner-block fade'},
+    h('div',{class:'ob-head'},h('div',{},h('b',{},who(list[0].owner)),h('small',{},'id '+id+' · '+list.length+' виз.')),
+      id!==S.me.id&&btn('Бан','danger sm',async()=>{if(await confirmAsk('Забанить пользователя '+id+'? Его визитки удалятся, бот перестанет ему отвечать.'))act(()=>api('/admin/ban','POST',{user_id:id,banned:true}),'Забанен')})),
+    list.map(c=>h('div',{class:'ob-row'},h('div',{},h('b',{},c.title),h('small',{},[c.username&&'@'+c.username,fmt(c.subs_count)+' подп.',c.is_active?'в поиске':'пауза',c.auto?'автопилот':null,c.deals+' заявок'].filter(Boolean).join(' · '))),
+      h('div',{class:'ob-act'},h('a',{class:'link',href:c.rt_url,target:'_blank',rel:'noopener'},'пост ↗'),
+        btn('Удалить','danger sm',async()=>{if(await confirmAsk('Удалить визитку «'+c.title+'»? Владельцу придёт уведомление.'))act(()=>api('/admin/channels/'+c.id,'DELETE'),'Визитка удалена')}))))));
+  holder.replaceChildren(h('div',{class:'stack'},
+    h('div',{class:'stats'},cell(st.users,'в боте'),cell(st.owners,'владельцев'),cell(st.channels,'визиток'),cell(st.active,'в поиске'),cell(st.deals,'заявок')),
+    h('div',{class:'field'},h('label',{},'Забанить по Telegram ID'),h('div',{class:'row'},idBox,btn('Забанить','danger',()=>{const id=Number(idBox.value);if(!id)return;act(()=>api('/admin/ban','POST',{user_id:id,banned:true}),'Забанен')}))),
+    ov.banned.length?h('div',{},h('div',{class:'cap'},'В бане'),ov.banned.map(u=>h('div',{class:'ob-row'},h('div',{},h('b',{},who(u)),h('small',{},'id '+u.id)),btn('Разбанить','line sm',()=>act(()=>api('/admin/ban','POST',{user_id:u.id,banned:false}),'Разбанен'))))):null,
+    h('div',{class:'cap'},'Визитки по владельцам'),owners.length?owners:h('p',{class:'muted'},'Пока ни одной визитки.')));
 }
 
 /* ---------- boot ---------- */

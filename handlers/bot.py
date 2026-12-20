@@ -9,10 +9,13 @@ from matching import parse_words
 from schedule import when_text
 from telegram_service import card,keyboard,inspect_channel,send_request,send_decision,extract_promo,link_button,app_button,post_url
 from config import Config
+from middleware import Guard
 
 router=Router()
 router.message.filter(F.chat.type=='private')
 router.callback_query.filter(F.message.chat.type=='private')
+router.message.outer_middleware(Guard())
+router.callback_query.outer_middleware(Guard())
 
 class Registration(StatesGroup):
     channel=State()
@@ -64,7 +67,7 @@ async def channel(m:Message,state:FSMContext,bot:Bot,db:Database):
         return await m.answer('Перешлите пост напрямую из канала, не копируйте текст.')
     try:
         chat,count=await inspect_channel(bot,origin.chat.id,m.from_user.id)
-        existing=await db.pool.fetchrow('SELECT owner_id FROM channels WHERE tg_channel_id=$1',chat.id)
+        existing=await db.pool.fetchrow('SELECT owner_id FROM channels WHERE tg_channel_id=$1 AND deleted_at IS NULL',chat.id)
         if existing and existing['owner_id']!=m.from_user.id:
             raise DomainError('Канал уже зарегистрирован другим администратором.')
     except (TelegramAPIError,DomainError) as e:
@@ -179,7 +182,7 @@ async def inbox(m:Message,db:Database,config:Config):
     for d in rows[:20]:
         buttons=[]
         if d['status']=='pending' and d['b_owner']==m.from_user.id:
-            buttons.append([('✅ Принять',f"decision:{d['id']}:yes"),('⏰ Отложить',f"later:{d['id']}"),('❌ Отклонить',f"decision:{d['id']}:no")])
+            buttons.append([('✅ Принять',f"decision:{d['id']}:yes")]+([('⏰ Отложить',f"later:{d['id']}")] if d['b_accept_mode']=='asap' else [])+[('❌ Отклонить',f"decision:{d['id']}:no")])
         buttons.append([link_button('Открыть РТ-пост',post_url(partner_ch(d)))])
         buttons.append([app_button('Открыть в приложении',config.public_url+'/?tab=deals')])
         await m.answer(f"#{d['id']} · {d['a_title']} ↔ {d['b_title']}\n{d['status']}\n"
