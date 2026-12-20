@@ -29,7 +29,7 @@ def fake_bot(photo=True):
 class Api(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
-        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs RESTART IDENTITY CASCADE')
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users RESTART IDENTITY CASCADE')
         self.bot=fake_bot()
         app=web.Application(middlewares=[api_auth])
         app.update(bg=set(),autopilot=NS(tick=AsyncMock()),config=Config(TOKEN,'x','https://x.example','s'*20,'forward',1,frozenset({42})),db=self.db,bot=self.bot,bot_username='vpbot')
@@ -108,9 +108,9 @@ class Api(unittest.IsolatedAsyncioTestCase):
         from datetime import datetime,timedelta,timezone
         await self.call(42,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
         await self.call(42,'POST','/channels',{**self.rules,'post_link':'t.me/beta/6','policy':
-            {'mode':'window','days':[0,1,2,3,4,5,6],'from':'00:00','to':'23:59','tz':'UTC'}})
+            {'mode':'asap','days':[0,1,2,3,4,5,6],'from':'00:00','to':'23:59','tz':'UTC'}})
         st,chs=await self.call(42,'GET','/channels');a,b=chs[0]['id'],chs[1]['id']
-        self.assertEqual((chs[0]['policy']['set'],chs[1]['policy']['set'],chs[1]['policy']['mode']),(False,True,'window'))
+        self.assertEqual((chs[0]['policy']['set'],chs[1]['policy']['set'],chs[1]['policy']['mode']),(False,True,'asap'))
         bad=await self.call(42,'PUT',f'/channels/{a}/policy',{'mode':'window','days':[],'from':'10:00','to':'12:00','tz':'UTC'})
         self.assertEqual(bad[0],400)
         st,ch=await self.call(42,'PUT',f'/channels/{a}/policy',{'mode':'asap','days':[1],'from':'10:00','to':'12:00','tz':'Europe/Moscow'})
@@ -125,3 +125,38 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(st,200);self.assertTrue(res['when'])
         text=self.bot.send_message.await_args.args[1]
         self.assertIn('отложили',text)
+
+    async def test_delete_ban_overview(self):
+        st,res=await self.call(7,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
+        cid=res['id']
+        self.assertEqual((await self.call(7,'GET','/admin/overview'))[0],409)                 # not an admin
+        st,ov=await self.call(42,'GET','/admin/overview')
+        self.assertEqual((st,ov['stats']['channels'],ov['channels'][0]['owner']['id']),(200,1,7))
+        # owner decides to show their profile on the card
+        body={**self.rules,'interval':15,'active':True,'show_owner':True}
+        await self.call(7,'PUT',f'/channels/{cid}',body)
+        # admin bans the user: API closes for them, their card disappears
+        self.assertEqual((await self.call(42,'POST','/admin/ban',{'user_id':42,'banned':True}))[0],409)   # admins cannot be banned
+        self.assertEqual((await self.call(42,'POST','/admin/ban',{'user_id':7,'banned':True}))[0],200)
+        self.assertEqual((await self.call(7,'GET','/channels'))[0],403)
+        self.assertEqual((await self.call(42,'GET','/admin/overview'))[1]['channels'],[])
+        self.assertEqual((await self.call(42,'POST','/admin/ban',{'user_id':7,'banned':False}))[0],200)
+        self.assertEqual((await self.call(7,'GET','/channels'))[1],[])
+    async def test_owner_delete_and_admin_delete(self):
+        a=(await self.call(7,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'}))[1]['id']
+        st,res=await self.call(7,'DELETE',f'/channels/{a}');self.assertEqual((st,res['ok']),(200,True))
+        self.assertEqual((await self.call(7,'GET','/channels'))[1],[])
+        b=(await self.call(7,'POST','/channels',{**self.rules,'post_link':'https://t.me/beta/6'}))[1]['id']
+        self.assertEqual((await self.call(7,'DELETE',f'/admin/channels/{b}'))[0],409)
+        self.assertEqual((await self.call(42,'DELETE',f'/admin/channels/{b}'))[0],200)
+        self.assertIn('Администратор удалил',self.bot.send_message.await_args.args[1])
+    async def test_owner_profile_visibility(self):
+        await self.call(42,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
+        await self.call(7,'POST','/channels',{**self.rules,'post_link':'https://t.me/beta/6'})
+        a=(await self.call(42,'GET','/channels'))[1][0]['id'];b=(await self.call(7,'GET','/channels'))[1][0]['id']
+        await self.call(42,'POST','/admin_mode',{'enabled':False})
+        st,c=await self.call(42,'GET',f'/channels/{a}/candidates');self.assertEqual([x['id'] for x in c],[b])
+        self.assertIsNone(c[0]['admin'])                                    # hidden by default
+        await self.call(7,'PUT',f'/channels/{b}',{**self.rules,'interval':15,'active':True,'show_owner':True})
+        st,c=await self.call(42,'GET',f'/channels/{a}/candidates')
+        self.assertTrue(c[0]['show_owner'])

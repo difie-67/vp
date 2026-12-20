@@ -8,7 +8,7 @@ from database import Database,DomainError
 class Flow(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
-        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs RESTART IDENTITY CASCADE')
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users RESTART IDENTITY CASCADE')
         self.a=await self.db.register(10,-100123,'A','a',100,['art'],[],50,12,1)
         self.b=await self.db.register(20,-100456,'B','b',90,['art'],[],100,24,2)
     async def asyncTearDown(self):
@@ -180,7 +180,7 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         from zoneinfo import ZoneInfo
         in_b=times[self.b].astimezone(ZoneInfo('Europe/Moscow'))     # A's post, published in B's channel
         self.assertEqual((in_b.weekday(),in_b.hour),(3,12));self.assertTrue(in_b>datetime.now(timezone.utc))
-        self.assertEqual(times[self.a],times[self.b])                 # the swap happens together, at a moment that suits both
+        self.assertLess(times[self.a],times[self.b])                  # A has no window: its post is not held back by B's window
     async def test_postpone_pins_acceptor_and_delays_requester(self):
         from datetime import datetime,timedelta,timezone
         d,_,_=await self.db.swipe(10,self.a,self.b,'like')
@@ -208,3 +208,45 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         self.assertLess(rows[self.a]['scheduled_publish_at'],datetime.now(timezone.utc)+timedelta(minutes=1))  # initiator: at the slot
         texts=' '.join(str(x.args) for x in bot.send_message.await_args_list)
         self.assertIn('их пост у вас выйдет',texts)
+
+    async def test_weekly_window_each_side_own_time(self):
+        from datetime import time,datetime,timezone
+        from zoneinfo import ZoneInfo
+        today=datetime.now(ZoneInfo('UTC')).weekday()
+        other=[x for x in range(7) if x!=today]
+        await self.db.set_policy(10,self.a,'window',other,time(0,0),time(23,59),'UTC')      # A: every day but today
+        await self.db.set_policy(20,self.b,'window',[today],time(0,0),time(23,59),'UTC')    # B: only today (weekly)
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        a,b,ok,auto,times=await self.db.decide(20,d['id'],True)
+        now=datetime.now(timezone.utc)
+        self.assertLess((times[self.b]-now).total_seconds(),120)       # A's post goes into B's channel today
+        self.assertEqual(times[self.a].astimezone(timezone.utc).weekday(),(today+1)%7)   # B's post waits for A's next allowed day
+    async def test_postpone_refused_when_window_set(self):
+        from datetime import time,datetime,timedelta,timezone
+        await self.db.set_policy(20,self.b,'window',[0,1,2,3,4,5,6],time(0,0),time(23,59),'UTC')
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        with self.assertRaises(DomainError): await self.db.decide(20,d['id'],True,False,datetime.now(timezone.utc)+timedelta(days=1))
+    async def test_remove_channel_and_ban(self):
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        await self.db.decide(20,d['id'],True)
+        until=await self.db.remove_channel(self.b)
+        self.assertIsNone(until)                                          # nothing published yet
+        self.assertEqual(await self.db.pool.fetchval('SELECT status FROM vp_deals'),'cancelled')
+        self.assertEqual(await self.db.channels(20),[])
+        self.assertEqual(await self.db.candidates(10,self.a),[])
+        with self.assertRaises(DomainError): await self.db.owned(20,self.b)
+        # the owner can register the channel again
+        again=await self.db.register(20,-100456,'B','b',90,['art'],[],100,24,2)
+        self.assertEqual(again,self.b);self.assertEqual(len(await self.db.channels(20)),1)
+        await self.db.ban(99,20,True)
+        self.assertIn(20,self.db.banned);self.assertEqual(await self.db.channels(20),[])
+        await self.db.ban(99,20,False)
+        self.assertNotIn(20,self.db.banned)
+    async def test_users_and_overview(self):
+        await self.db.touch_user(10,'ann','Ann','K')
+        await self.db.set_promo(10,self.a,5,{})
+        await self.db.pool.execute('UPDATE channels SET show_owner=true WHERE id=$1',self.a)
+        self.assertEqual((await self.db.owners(await self.db.channels(10)))[10]['username'],'ann')
+        channels,stats,banned=await self.db.overview()
+        self.assertEqual((stats['channels'],stats['owners'],stats['users']),(2,2,1))
+        self.assertEqual(channels[0]['o_username'],'ann')

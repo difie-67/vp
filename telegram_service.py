@@ -111,7 +111,8 @@ async def fetch_promo(bot,user,chat_id,message_id):
 async def send_request(bot,result,app_url=None,note=None):
     if result:
         d,a,b=result
-        rows=[[('✅ Принять',f"decision:{d['id']}:yes"),('⏰ Отложить',f"later:{d['id']}"),('❌ Отклонить',f"decision:{d['id']}:no")],
+        decision=[('✅ Принять',f"decision:{d['id']}:yes")]+([('⏰ Отложить',f"later:{d['id']}")] if b['accept_mode']=='asap' else [])+[('❌ Отклонить',f"decision:{d['id']}:no")]
+        rows=[decision,
               [link_button('Открыть РТ-пост',post_url(a))]]
         if app_url: rows.append([app_button('Открыть в приложении',app_url)])
         text=f"Входящая заявка ВП для «{b['title']}»\n\n"+card(a)+(f"\n\n{note}" if note else '')
@@ -158,4 +159,17 @@ async def backfill_previews(db,bot,pause=0.6):
             log.warning('Preview backfill failed for channel %s: %s',ch['id'],e)
         except Exception:
             log.exception('Preview backfill crashed for channel %s',ch['id'])
+        await asyncio.sleep(pause)
+
+async def backfill_owners(db,bot,pause=0.3):
+    """Profiles (name, @username) of channel owners registered before the bot kept them."""
+    import asyncio
+    rows=await db.pool.fetch('SELECT DISTINCT owner_id FROM channels WHERE owner_id NOT IN (SELECT user_id FROM users)')
+    for row in rows:
+        try:
+            u=await bot.get_chat(row['owner_id'])
+            await db.touch_user(row['owner_id'],u.username,u.first_name,u.last_name)
+        except TelegramAPIError as e:
+            log.warning('Profile backfill failed for %s: %s',row['owner_id'],e)
+            await db.pool.execute('INSERT INTO users(user_id) VALUES($1) ON CONFLICT DO NOTHING',row['owner_id'])
         await asyncio.sleep(pause)
