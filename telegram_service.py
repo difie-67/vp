@@ -3,6 +3,7 @@ import re
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, LinkPreviewOptions, WebAppInfo
 from database import DomainError
+from schedule import when_text
 
 log=logging.getLogger(__name__)
 
@@ -110,15 +111,40 @@ async def fetch_promo(bot,user,chat_id,message_id):
 async def send_request(bot,result,app_url=None,note=None):
     if result:
         d,a,b=result
-        rows=[[('✅ Принять',f"decision:{d['id']}:yes"),('❌ Отклонить',f"decision:{d['id']}:no")],
+        rows=[[('✅ Принять',f"decision:{d['id']}:yes"),('⏰ Отложить',f"later:{d['id']}"),('❌ Отклонить',f"decision:{d['id']}:no")],
               [link_button('Открыть РТ-пост',post_url(a))]]
         if app_url: rows.append([app_button('Открыть в приложении',app_url)])
         text=f"Входящая заявка ВП для «{b['title']}»\n\n"+card(a)+(f"\n\n{note}" if note else '')
         await notify(bot,b['owner_id'],text,keyboard(*rows))
 
-async def send_decision(bot,a,b,accepted,auto=False):
-    status=('принят. Опубликуем в слот автопилота.' if auto else 'принят. Публикации добавлены в очередь.') if accepted else 'отклонён.'
-    await notify(bot,a['owner_id'],f"ВП с «{b['title']}» {status}")
+def soon(t):
+    from datetime import datetime,timezone,timedelta
+    return t<=datetime.now(timezone.utc)+timedelta(minutes=3)
+
+def at_text(t,tz):
+    return 'сразу' if soon(t) else when_text(t,tz)
+
+async def send_decision(bot,a,b,accepted,auto=False,times=None,postponed=False):
+    """Tell the requester (channel A) what happened and exactly when posts go live."""
+    tz=a['tz']
+    if not accepted:
+        return await notify(bot,a['owner_id'],f"ВП с «{b['title']}» отклонён.")
+    if auto:
+        slot=(times or {}).get('slot')
+        when=f" Публикации — в ближайший слот автопилота ({when_text(slot,tz)})." if slot else ' Публикации — в слот автопилота.'
+        return await notify(bot,a['owner_id'],f"«{b['title']}» принял заявку автопилота.{when}")
+    mine,theirs=times[a['id']],times[b['id']]
+    lines=[f"«{b['title']}» принял вашу заявку на ВП."]
+    if postponed:
+        lines.append(f"Они отложили публикацию: ваш пост у них — {at_text(theirs,tz)}, их пост у вас — {at_text(mine,tz)}. Поставил в очередь.")
+    else:
+        lines.append(f"Ваш пост у них выйдет {at_text(theirs,tz)}, их пост у вас — {at_text(mine,tz)} (по расписанию вашего канала). Всё в очереди, ничего делать не нужно.")
+    await notify(bot,a['owner_id'],' '.join(lines))
+
+async def send_release(bot,deal,a,b,times):
+    """Autopilot slot reached: tell the partner exactly when both posts go live."""
+    await notify(bot,b['owner_id'],f"ВП с «{a['title']}» (автопилот): их пост у вас выйдет {at_text(times[b['id']],b['tz'])}, "
+                                    f"ваш пост у них — {at_text(times[a['id']],b['tz'])}. Всё в очереди.")
 
 async def backfill_previews(db,bot,pause=0.6):
     """Channels registered before previews existed: read their RT post once more."""

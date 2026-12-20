@@ -10,9 +10,10 @@ from database import DomainError
 from auth import validate_init_data
 from matching import parse_words
 from linkpreview import fetch_image
-from datetime import time as dtime
+from datetime import datetime,timedelta,timezone,time as dtime
 from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 from autopilot import next_slot
+from schedule import when_text
 from telegram_service import send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
 from aiogram.exceptions import TelegramAPIError,TelegramBadRequest
 
@@ -33,8 +34,22 @@ def public(ch,user=None):
              rt_entities=json.loads(ents) if isinstance(ents,str) else (ents or []),rt_synced=ents is not None,
              photo=hashlib.md5(pic.encode()).hexdigest()[:10] if pic else None,
              own=user is not None and ch['owner_id']==user,
-             auto='auto_enabled' in ch.keys() and bool(ch['auto_enabled']))
+             auto='auto_enabled' in ch.keys() and bool(ch['auto_enabled']),
+             policy={'mode':ch['accept_mode'],'days':list(ch['window_days']),'from':ch['window_from'].strftime('%H:%M'),
+                     'to':ch['window_to'].strftime('%H:%M'),'tz':ch['tz'],'set':ch['policy_set']})
     return d
+
+def parse_policy(p):
+    """Client policy dict -> validated tuple (mode, days, from, to, tz)."""
+    mode=p['mode']
+    days=sorted({int(x) for x in p['days']})
+    f=dtime(*(int(x) for x in str(p['from']).split(':')[:2]))
+    t=dtime(*(int(x) for x in str(p['to']).split(':')[:2]))
+    tz=p['tz']
+    ZoneInfo(tz)
+    if mode not in ('asap','window') or (mode=='window' and (not days or not all(0<=x<=6 for x in days) or not f<t)):
+        raise ValueError()
+    return mode,days or [0,1,2,3,4,5,6],f,t,tz
 
 async def admin_flag(r):
     """Admin mode = user is listed in ADMIN_IDS and switched the mode on: owners are not filtered."""
@@ -98,6 +113,8 @@ async def create_channel(r):
         raise DomainError('Канал уже зарегистрирован другим администратором.')
     promo=await fetch_promo(bot,r['user'],chat.id,mid)
     cid=await db.register(r['user'],chat.id,chat.title,chat.username,count,tags,dni,minimum,duration,mid,promo=promo)
+    if d.get('policy'):
+        await db.set_policy(r['user'],cid,*parse_policy(d['policy']))
     return response({'id':cid})
 
 async def candidates(r):
@@ -185,6 +202,7 @@ async def put_autopilot(r):
     now=await db.pool.fetchval('SELECT now()')
     before=await db.autopilot(cid)
     await db.save_autopilot(r['user'],cid,enabled,weekdays,at,d['tz'],quota,gap,next_slot(weekdays,at,d['tz'],now) if enabled else None)
+    await db.pool.execute('UPDATE channels SET tz=$2 WHERE id=$1',cid,d['tz'])
     if before and before['enabled'] and not enabled:
         await db.release_auto(cid,now,gap)   # switched to manual: accepted partners go out right away
     if enabled:
@@ -218,9 +236,15 @@ async def deals(r):
 async def decision(r):
     data=await r.json()
     if type(data['accept']) is not bool: raise ValueError()
-    a,b,accepted,auto=await r.app['db'].decide(r['user'],int(r.match_info['did']),data['accept'],await admin_flag(r))
-    await send_decision(r.app['bot'],a,b,accepted,auto)
-    return response({'ok':True})
+    at=None
+    if data.get('at'):
+        at=datetime.fromisoformat(str(data['at']).replace('Z','+00:00'))
+        if at.tzinfo is None or at>datetime.now(timezone.utc)+timedelta(days=90): raise ValueError()
+    a,b,accepted,auto,times=await r.app['db'].decide(r['user'],int(r.match_info['did']),data['accept'],await admin_flag(r),at)
+    await send_decision(r.app['bot'],a,b,accepted,auto,times,postponed=at is not None)
+    when=None
+    if accepted and not auto: when=when_text(times[b['id']],b['tz'])
+    return response({'ok':True,'when':when,'auto':bool(auto)})
 
 async def settings(r):
     d=await r.json()
@@ -232,7 +256,8 @@ async def settings(r):
     if not 1<=interval<=1440 or type(d['active']) is not bool:
         raise ValueError()
     link=(d.get('post_link') or '').strip()
-    if d['active'] or link:
+    # Telegram round-trips are slow: only talk to it when switching the channel on or replacing the RT post
+    if (d['active'] and not channel['is_active']) or link:
         chat,count=await inspect_channel(r.app['bot'],channel['tg_channel_id'],r['user'])
         await db.pool.execute('UPDATE channels SET title=$2,username=$3,subs_count=$4 WHERE id=$1',cid,chat.title,chat.username,count)
     if link:
@@ -242,7 +267,15 @@ async def settings(r):
             raise DomainError('РТ-пост должен быть из этого же канала.')
         await db.set_promo(r['user'],cid,mid,await fetch_promo(r.app['bot'],r['user'],channel['tg_channel_id'],mid))
     await db.update_settings(r['user'],cid,tags,dni,minimum,duration,interval,d['active'])
-    return response({'ok':True})
+    if d.get('policy'):
+        await db.set_policy(r['user'],cid,*parse_policy(d['policy']))
+    return response(public(await db.owned(r['user'],cid),r['user']))
+
+async def put_policy(r):
+    d=await r.json()
+    cid=int(r.match_info['cid'])
+    await r.app['db'].set_policy(r['user'],cid,*parse_policy(d))
+    return response(public(await r.app['db'].owned(r['user'],cid),r['user']))
 
 def routes(app):
     app.router.add_get('/',index)
@@ -259,6 +292,7 @@ def routes(app):
     app.router.add_put('/api/channels/{cid}/autopilot',put_autopilot)
     app.router.add_post('/api/channels/{cid}/swipe',swipe)
     app.router.add_put('/api/channels/{cid}',settings)
+    app.router.add_put('/api/channels/{cid}/policy',put_policy)
     app.router.add_get('/api/deals',deals)
     app.router.add_post('/api/deals/{did}/decision',decision)
 

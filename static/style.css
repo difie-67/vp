@@ -17,7 +17,7 @@
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html{background:var(--bg)}
-body{margin:0;min-height:100dvh;color:var(--text);font-family:var(--sans);font-size:15px;line-height:1.45;background-color:var(--bg);
+body{zoom:.9;margin:0;min-height:calc(100dvh / .9);color:var(--text);font-family:var(--sans);font-size:15px;line-height:1.45;background-color:var(--bg);
   background-image:
     radial-gradient(520px 380px at 92% 4%,rgba(199,255,31,.10),transparent 70%),
     radial-gradient(560px 520px at -10% 55%,rgba(150,170,255,.07),transparent 70%),
@@ -26,7 +26,7 @@ body{margin:0;min-height:100dvh;color:var(--text);font-family:var(--sans);font-s
     linear-gradient(rgba(241,255,207,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(241,255,207,.04) 1px,transparent 1px);
   background-size:auto,auto,auto,520px 900px,28px 28px,28px 28px;background-attachment:fixed;
   -webkit-font-smoothing:antialiased;overflow-x:hidden}
-#app{overflow-x:clip;max-width:520px;margin:0 auto;padding:14px 16px calc(112px + env(safe-area-inset-bottom));min-height:100dvh}
+#app{overflow-x:clip;max-width:520px;margin:0 auto;padding:14px 16px calc(112px + env(safe-area-inset-bottom));min-height:calc(100dvh / .9)}
 body.typing #app{padding-bottom:40px}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer;border:0;background:none;padding:0}
@@ -173,7 +173,6 @@ svg{display:block}
 .auto-form{display:grid;gap:14px}
 .days{display:flex;gap:5px}.days .pick{flex:1;padding:10px 0;justify-content:center;max-width:none}
 .tz{font-size:12px}
-input[type=time]{min-height:50px}
 .mini-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}
 .mini-row:last-of-type{border-bottom:0}
 .mini-row b{display:block;color:var(--cream);font-weight:600}.mini-row small{color:var(--muted);font-size:12px}
@@ -204,7 +203,8 @@ input[type=time]{min-height:50px}
 form{display:grid;gap:16px}
 .field label{display:block;font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin-bottom:7px}
 .field small{display:block;color:var(--muted);font-size:12px;margin-top:6px;line-height:1.35}
-input[type=text],input[type=number],input[type=url],input[type=time],textarea{width:100%;background:rgba(0,0,0,.22);border:1px solid var(--line-2);border-radius:14px;padding:13px 14px;font-size:16px;outline:0;min-width:0;transition:border-color .15s,background .15s;color:var(--cream)}
+input[type=text],input[type=number],input[type=url],input[type=time],input[type=datetime-local],textarea{width:100%;display:block;background:rgba(0,0,0,.22);border:1px solid var(--line-2);border-radius:14px;padding:12px 14px;font-size:18px;min-height:50px;-webkit-appearance:none;appearance:none;outline:0;min-width:0;transition:border-color .15s,background .15s;color:var(--cream)}
+input[type=time],input[type=datetime-local]{text-align:left}
 input:focus,textarea:focus{border-color:var(--lime);background:rgba(0,0,0,.3)}
 .steps{display:grid;gap:10px;font-size:13.5px}
 .steps>div{display:flex;gap:11px;align-items:flex-start}
@@ -234,3 +234,31 @@ nav i{position:absolute;top:2px;right:calc(50% - 26px);min-width:19px;height:19p
 .fade{animation:fade .3s ease both}
 @keyframes fade{from{opacity:0;transform:translateY(8px)}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* busy: slow actions dim the screen and ignore taps, with a progress bar on top */
+#progress{position:fixed;top:0;left:0;right:0;height:3px;z-index:30;overflow:hidden;opacity:0;transition:opacity .15s}
+#progress::before{content:"";position:absolute;inset:0;width:40%;background:var(--lime);box-shadow:0 0 10px var(--lime);animation:bar 1s infinite ease-in-out}
+@keyframes bar{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+body.busy #progress{opacity:1}
+body.busy #content,body.busy nav{pointer-events:none}
+body.busy #content{opacity:.6;transition:opacity .2s .15s}
+.btn:disabled{opacity:.7}
+
+/* bottom sheet */
+body.sheet-open{overflow:hidden}
+.sheet-bg{position:fixed;inset:0;z-index:40;background:rgba(8,10,6,.6);display:flex;align-items:flex-end;justify-content:center;animation:fadein .2s}
+.sheet{width:100%;max-width:520px;border-radius:26px 26px 0 0;padding:20px 18px calc(22px + env(safe-area-inset-bottom));display:grid;gap:14px;background:linear-gradient(160deg,rgba(60,66,48,.97),rgba(34,38,28,.98));animation:rise .25s cubic-bezier(.2,.8,.3,1)}
+.sheet h3{font-size:20px;letter-spacing:-.03em;color:var(--cream)}
+.presets{margin:0}.sheet .pick{max-width:none;white-space:normal;text-align:left;overflow:visible}
+@keyframes fadein{from{opacity:0}}@keyframes rise{from{transform:translateY(40px);opacity:0}}
+
+/* deals header + misc */
+.for-channel{padding:16px 18px;margin-bottom:16px;display:grid;gap:4px}
+.for-channel .big{font-size:25px;line-height:1.1;font-weight:700;letter-spacing:-.035em;color:var(--cream);overflow-wrap:anywhere}
+.for-channel small{color:var(--muted);font-size:13px}
+.pick .n{font-size:10.5px;background:var(--red);color:#fff;border-radius:99px;padding:1px 6px}
+.pick.on .n{background:var(--ink);color:var(--lime)}
+.row.three{gap:8px}.row.three .btn{padding:12px 6px;font-size:12px}
+.act.sm.ban svg{stroke:var(--red)}.act.sm.later svg{stroke:var(--cream)}
+.q-title{font-size:20px;letter-spacing:-.03em;color:var(--cream);margin-bottom:6px}
+.policy{display:grid;gap:12px}

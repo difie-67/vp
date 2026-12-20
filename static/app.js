@@ -42,10 +42,11 @@ const I={
   check:'<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   chev:'<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',
   plus:'<svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>',
+  clock:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg>',
 };
 
 /* ---------- state & transport ---------- */
-const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,searchMode:{},busy:false,epoch:0,queue:Promise.resolve()};
+const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,dealsChannel:null,searchMode:{},busy:false,epoch:0,queue:Promise.resolve()};
 const showError=msg=>{errorBox.hidden=!msg;errorBox.textContent=msg||''};
 function toast(text){const t=$('#toast');t.textContent=text;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,2600)}
 async function api(path,method='GET',body){
@@ -53,10 +54,14 @@ async function api(path,method='GET',body){
   const data=await res.json().catch(()=>({}));
   if(!res.ok)throw Error(data.error||'Ошибка сервера');return data;
 }
+const TZ=Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/Moscow';
+// one action at a time; while it runs the screen is dimmed and taps are ignored, so a slow save never looks like a freeze
 async function run(fn){
-  if(S.busy)return;S.busy=true;showError('');
-  try{await fn()}catch(err){showError(err.message)}finally{S.busy=false}
+  if(S.busy)return;S.busy=true;document.body.classList.add('busy');showError('');
+  try{await fn()}catch(err){showError(err.message);window.scrollTo({top:0,behavior:'smooth'})}
+  finally{S.busy=false;document.body.classList.remove('busy')}
 }
+function replaceChannel(ch){const old=S.channels.find(c=>c.id===ch.id);ch.auto=old?.auto??false;S.channels=S.channels.map(c=>c.id===ch.id?ch:c)}
 // swipes are applied instantly in the UI; requests go out one by one in the background
 function enqueue(fn){S.queue=S.queue.then(fn).catch(err=>{showError(err.message);load()})}
 const haptic=(k='light')=>tg?.HapticFeedback?.impactOccurred(k);
@@ -195,14 +200,16 @@ function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
     card.append(h('div',{class:'stamp yes'},labels.right),h('div',{class:'stamp no'},labels.left));
     gesture(card);stage.append(card);
   }
-  function commit(action){
+  async function commit(action){
     if(locked||i>=items.length)return;
     if(action.confirm&&!window.confirm(action.confirm))return;
+    let extra;
+    if(action.prompt){locked=true;try{extra=await action.prompt(items[i])}finally{locked=false}if(extra==null)return}
     locked=true;haptic();
     const card=stage.querySelector('.front'),item=items[i],out=action.dir==='left'?-1:1;
     card.classList.remove('back');card.classList.add('fly');
     card.style.transform=`translate(${out*130}vw,40px) rotate(${out*22}deg)`;card.style.opacity='0';
-    setTimeout(()=>{i++;locked=false;paint();window.scrollTo({top:Math.min(scrollY,stage.offsetTop-80)});onPick(item,action.id,items.length-i)},230);
+    setTimeout(()=>{i++;locked=false;paint();window.scrollTo({top:Math.min(scrollY,stage.offsetTop-80)});onPick(item,action.id,items.length-i,extra)},230);
   }
   function gesture(card){
     let sx=0,sy=0,dx=0,mode=null,t0=0,lastY=0,lastT=0,vy=0,down=false,moved=false;
@@ -284,6 +291,7 @@ async function searchScreen(my){
   const mode=S.searchMode[own.id]||(own.auto?'auto':'manual');
   content.append(seg([['manual','Вручную'],['auto','Автопилот',own.auto?h('i',{class:'dot'}):null]],mode,m=>{S.searchMode[own.id]=m;render()}));
   if(mode==='auto')return autoScreen(own,my);
+  if(!own.policy?.set)return content.append(policyQuestion(own));
   if(!own.is_active)return content.append(empty('smug','Поиск на паузе','Канал выключен — включите его в настройках.',btn('Настройки канала','line',()=>openEdit(own.id))));
   const holder=h('div',{},h('div',{class:'skeleton'}));content.append(holder);
   content.append(h('div',{class:'after-deck'},btn('Пропущенные ранее','line block',()=>{S.view={name:'history'};render()})));
@@ -292,11 +300,18 @@ async function searchScreen(my){
     holder.replaceChildren(deck({
       items:rows,render:c=>businessCard(c,{badge:own.tags.some(t=>c.tags.includes(t))?'общие теги':null,cls:'swipe'}),
       labels:{right:'ВП!',left:'Мимо'},hint:'тяните карточку, чтобы выбрать',
-      actions:[{id:'dislike',dir:'left',label:'Мимо',icon:I.close,cls:'no'},{id:'ban',dir:'left',aux:true,label:'В ЧС',icon:I.ban,cls:'sm',confirm:'Добавить канал в постоянный ЧС?'},{id:'like',dir:'right',label:'Предложить',icon:I.heart,cls:'big'}],
+      actions:[{id:'dislike',dir:'left',label:'Мимо',icon:I.close,cls:'no'},{id:'ban',dir:'left',aux:true,label:'В ЧС',icon:I.ban,cls:'sm ban',confirm:'Добавить канал в постоянный ЧС?'},{id:'like',dir:'right',label:'Предложить',icon:I.heart,cls:'big'}],
       empty:()=>empty('cheer','Пока всё','Новые каналы и доступные повторные ВП появятся здесь.',btn('Обновить','line',()=>run(load))),
       onPick:(c,action)=>enqueue(async()=>{await api(`/channels/${own.id}/swipe`,'POST',{target:c.id,action});if(action==='like')toast('Заявка отправлена')}),
     }));
   }catch(err){if(my===S.epoch){holder.replaceChildren();showError(err.message)}}
+}
+
+function policyQuestion(own){
+  const ed=policyEditor(own.policy);
+  const save=btn('Сохранить и искать','lime block',()=>run(async()=>{replaceChannel(await api(`/channels/${own.id}/policy`,'PUT',ed.value()));await render()}));
+  return h('div',{class:'glass card stack fade'},h('div',{},h('h2',{class:'q-title'},'Когда публиковать чужие посты у вас?'),
+    h('p',{class:'muted small'},`Один вопрос перед поиском для «${own.title}». Когда ваши заявки одобряют, пост партнёра может выйти сразу — или только в удобные дни и часы, чтобы не завалить канал в день контента. Потом можно изменить в настройках канала.`)),ed,save);
 }
 
 /* autopilot */
@@ -324,7 +339,7 @@ async function autoScreen(own,my){
   const save=async on=>{
     if(!days.size)throw Error('Выберите хотя бы один день.');
     await api(`/channels/${own.id}/autopilot`,'PUT',{enabled:on,weekdays:[...days],time:time.value,tz:ap.tz||tz,quota:Number(quota.value),gap:Number(gap.value)});
-    own.auto=on;toast(on?'Автопилот включён — начинаю искать':'Сохранено');S.searchMode[own.id]='auto';await load();
+    own.auto=on;S.searchMode[own.id]='auto';toast(on?'Автопилот включён — начинаю искать':'Сохранено');await render();
   };
   const sw=h('button',{type:'button',class:'switch'+(enabled?' on':''),role:'switch','aria-checked':String(enabled),'aria-label':'Автопилот',
     onclick:()=>run(()=>save(!enabled))});
@@ -336,7 +351,7 @@ async function autoScreen(own,my){
     h('div',{class:'meter-text'},h('span',{},h('b',{},ready),' из ',h('b',{},ap.quota),' готовы к публикации'),h('span',{},ap.waiting.length+' ждут ответа')));
   const form=h('form',{class:'glass card auto-form'},
     fieldBlock('Дни',dayRow,'Например, только четверг — раз в неделю.'),
-    h('div',{class:'row two'},fieldBlock('Время',time),fieldBlock('Норма партнёров',quota)),
+    fieldBlock('Время публикации',time),fieldBlock('Норма партнёров',quota,'Сколько партнёров нужно найти к слоту.'),
     fieldBlock('Промежуток между постами, мин',gap,'Пауза между РТ-постами партнёров в вашем канале.'),
     h('small',{class:'muted tz'},'Часовой пояс: '+(ap.tz||tz)),
     h('button',{type:'submit',class:'btn lime block'},enabled?'Сохранить расписание':'Сохранить и включить'));
@@ -368,44 +383,95 @@ async function historyScreen(my){
   }catch(err){if(my===S.epoch){list.replaceChildren();showError(err.message)}}
 }
 
+/* when to publish: the postpone sheet */
+function whenPresets(){
+  const at=(dd,hh)=>{const d=new Date();d.setDate(d.getDate()+dd);d.setHours(hh,0,0,0);return d};
+  const out=[['Сегодня 20:00',at(0,20)],['Завтра 12:00',at(1,12)],['Через 3 дня',at(3,12)],['Через неделю',at(7,12)]];
+  return out.filter(([,d])=>d>new Date(Date.now()+10*60000));
+}
+const pad=n=>String(n).padStart(2,'0');
+const localValue=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+// -> ISO string, or null when dismissed
+function askWhen(ch){
+  return new Promise(resolve=>{
+    const close=v=>{bg.remove();document.body.classList.remove('sheet-open');resolve(v)};
+    const custom=h('input',{type:'datetime-local',min:localValue(new Date(Date.now()+10*60000)),value:localValue(whenPresets()[0]?.[1]||new Date(Date.now()+86400000))});
+    const chips=h('div',{class:'tiles presets'},whenPresets().map(([label,d])=>h('button',{type:'button',class:'pick',onclick:()=>close(d.toISOString())},label)));
+    const slotChip=h('div',{});
+    if(ch.auto)api(`/channels/${ch.id}/autopilot`).then(ap=>{if(ap.enabled&&ap.next_run)slotChip.append(h('button',{type:'button',class:'pick on',onclick:()=>close(ap.next_run)},'В слот автопилота · '+slotText(ap.next_run)))}).catch(()=>{});
+    const bg=h('div',{class:'sheet-bg',onclick:ev=>{if(ev.target===bg)close(null)}},
+      h('div',{class:'sheet glass',role:'dialog','aria-label':'Отложить'},
+        h('h3',{},'Отложить публикацию'),
+        h('p',{class:'muted small'},`Когда пост партнёра должен выйти в «${ch.title}»? Партнёра предупредим: «принято, репост будет в это время».`),
+        slotChip,chips,fieldBlock('Своё время',custom),
+        h('div',{class:'row'},btn('Отмена','line',()=>close(null)),btn('Отложить','lime',()=>{
+          const d=new Date(custom.value);if(isNaN(d)||d<=new Date())return custom.setCustomValidity('Выберите время в будущем'),custom.reportValidity();close(d.toISOString())}))));
+    document.body.append(bg);document.body.classList.add('sheet-open');
+  });
+}
+
 /* deals */
 const STATUS={pending:'ждёт ответа',approved:'в работе',completed:'завершён',cancelled:'отменён'};
 const POST_STATUS={waiting_publish:'ждёт публикации',publishing:'публикуется',published:'опубликован',deleted:'удалён',failed:'ошибка'};
 const dealStatus=d=>d.status==='approved'&&d.auto&&!d.queued?'ждёт слота':STATUS[d.status]||d.status;
+const pendingFor=id=>S.deals.filter(d=>d.incoming&&d.status==='pending'&&d.mine.id===id);
+async function answer(d,accept,at){
+  const res=await api(`/deals/${d.id}/decision`,'POST',accept?{accept:true,...(at?{at}:{})}:{accept:false});
+  d.status=accept?'approved':'cancelled';updateChrome();
+  toast(!accept?'Заявка отклонена':res.when?`Принято · пост выйдет ${res.when}`:res.auto?'Принято · выйдет в слот автопилота':'Принято');
+}
 function dealsScreen(){
   const out=[heading('Заявки','Входящие предложения и история ВП.')];
-  const pending=S.deals.filter(d=>d.incoming&&d.status==='pending');
+  const chans=S.channels;
+  if(!chans.length)return [...out,empty('think','Заявок пока нет','Сначала добавьте канал.',btn('Добавить канал','lime',openAdd,true))];
+  const stillValid=S.dealsChannel==='all'||chans.some(c=>c.id===S.dealsChannel);
+  if(!stillValid)S.dealsChannel=null;
+  if(S.dealsChannel==null)S.dealsChannel=(chans.find(c=>pendingFor(c.id).length)||chans[0]).id;
+  const sel=S.dealsChannel,own=chans.find(c=>c.id===sel);
+  const pending=sel==='all'?[]:pendingFor(sel);
   const mode=S.dealsMode||(pending.length?'swipe':'list');
-  out.push(seg([['swipe','Свайпы',pending.length?h('b',{},pending.length):null],['list','Список',h('b',{},S.deals.length)]],mode,m=>{S.dealsMode=m;render()}));
-  if(mode==='swipe'){
+  const effective=mode==='swipe'&&sel==='all'?'list':mode;
+  out.push(h('div',{class:'chiprow'},
+    chans.map(c=>{const n=pendingFor(c.id).length;return h('button',{class:'pick'+(c.id===sel?' on':''),onclick:()=>{S.dealsChannel=c.id;render()}},c.title,n?h('b',{class:'n'},n):null)}),
+    h('button',{class:'pick'+(sel==='all'?' on':''),onclick:()=>{S.dealsChannel='all';render()}},'Все каналы')));
+  out.push(h('div',{class:'for-channel glass'},h('span',{class:'cap'},sel==='all'?'заявки':'заявки для канала'),
+    h('div',{class:'big'},own?own.title:'Все каналы'),
+    own&&h('small',{},pending.length?`${pending.length} ждут вашего решения`:'новых заявок нет')));
+  const mine=sel==='all'?S.deals:S.deals.filter(d=>d.mine.id===sel);
+  out.push(seg([['swipe','Свайпы',pending.length?h('b',{},pending.length):null],['list','Список',h('b',{},mine.length)]],effective,m=>{S.dealsMode=m;render()}));
+  if(effective==='swipe'){
     out.push(pending.length?deck({
       items:pending,labels:{right:'Беру',left:'Нет'},hint:'вправо — принять · влево — отклонить',
       render:d=>businessCard(d.partner,{badge:d.auto?'заявка автопилота':'заявка',cls:'swipe',terms:[h('b',{},'Условия. '),`Ваш пост в «${d.partner.title}» — ${d.a_duration} ч, пост партнёра у вас — ${d.b_duration} ч.`]}),
-      actions:[{id:'no',dir:'left',label:'Отклонить',icon:I.close,cls:'no'},{id:'yes',dir:'right',label:'Принять',icon:I.check,cls:'big'}],
-      empty:()=>empty('cheer','Все разобраны','Новых входящих заявок нет.',btn('Весь список','line',()=>{S.dealsMode='list';render()})),
-      onPick:(d,action)=>{const accept=action==='yes';d.status=accept?'approved':'cancelled';updateChrome();
-        enqueue(async()=>{await api(`/deals/${d.id}/decision`,'POST',{accept});toast(accept?'ВП принят':'Заявка отклонена')})},
+      actions:[{id:'no',dir:'left',label:'Отклонить',icon:I.close,cls:'no'},
+               {id:'later',dir:'right',aux:true,label:'Отложить',icon:I.clock,cls:'sm later',prompt:d=>askWhen(d.mine)},
+               {id:'yes',dir:'right',label:'Принять',icon:I.check,cls:'big'}],
+      empty:()=>empty('cheer','Все разобраны','Новых входящих заявок для этого канала нет.',btn('Весь список','line',()=>{S.dealsMode='list';render()})),
+      onPick:(d,action,_,at)=>enqueue(()=>answer(d,action!=='no',at)),
     }):empty('smug','Входящих нет','Предложите ВП в поиске — ответ придёт сюда и в чат.',btn('Найти партнёра','lime',()=>navigate('search'),true)));
     return out;
   }
-  if(!S.deals.length)return [...out,empty('think','Заявок нет','Свайпните вправо подходящий канал в поиске.',btn('Найти партнёра','lime',()=>navigate('search'),true))];
+  if(!mine.length)return [...out,empty('think','Заявок нет','Свайпните вправо подходящий канал в поиске.',btn('Найти партнёра','lime',()=>navigate('search'),true))];
   const list=h('div',{class:'stack'});
-  for(const d of [...S.deals].sort((a,b)=>Number(b.incoming&&b.status==='pending')-Number(a.incoming&&a.status==='pending'))){
+  for(const d of [...mine].sort((a,b)=>Number(b.incoming&&b.status==='pending')-Number(a.incoming&&a.status==='pending'))){
     const p=d.partner,card=h('article',{class:'glass card deal fade'},
       h('div',{class:'head'},h('div',{},h('div',{class:'when'},(d.incoming?'входящая':'исходящая')+(d.auto?' · автопилот':'')+' · '+time(d.created_at)),h('h3',{},d.a_title+' ↔ '+d.b_title)),
         h('span',{class:'pill s-'+d.status+(d.status==='approved'?' on':'')},dealStatus(d))),
       h('div',{class:'muted small'},`${d.a_title}: ${d.a_duration} ч · ${d.b_title}: ${d.b_duration} ч · ПДП партнёра ${fmt(p.subs_count)}`));
     const more=btn('Визитка партнёра ↓','line block',()=>{const c=card.querySelector('.card');if(c){c.remove();more.textContent='Визитка партнёра ↓'}else{more.after(businessCard(p,{cls:'inline'}));more.textContent='Свернуть визитку ↑'}});
     card.append(more);
-    if(d.incoming&&d.status==='pending')card.append(h('div',{class:'row'},
-      btn('Отклонить','line',()=>decide(d,false)),btn('Принять','lime',()=>decide(d,true))));
+    if(d.incoming&&d.status==='pending')card.append(h('div',{class:'row three'},
+      btn('Отклонить','line',()=>decide(d,false)),btn('Отложить','line',()=>decide(d,true,true)),btn('Принять','lime',()=>decide(d,true))));
     if(d.posts.length)card.append(h('div',{class:'timeline'},d.posts.map(x=>h('div',{},h('b',{},x.title+' · '+(POST_STATUS[x.status]||x.status)),
       h('div',{},'публикация '+time(x.published_at||x.scheduled_publish_at)+' · удаление '+time(x.scheduled_delete_at))))));
     list.append(card);
   }
   return [...out,list];
 }
-const decide=(d,accept)=>run(async()=>{await api(`/deals/${d.id}/decision`,'POST',{accept});toast(accept?'ВП принят':'Заявка отклонена');await load()});
+async function decide(d,accept,postpone){
+  let at;if(postpone){at=await askWhen(d.mine);if(!at)return}
+  run(async()=>{await answer(d,accept,at);await render()});
+}
 
 /* channels */
 function channelsScreen(){
@@ -434,12 +500,37 @@ function durationPicker(value){
   const paint=()=>wrap.replaceChildren(...[12,24].map(x=>h('button',{type:'button',class:x===v?'on':'',onclick:()=>{v=x;paint()}},x+' часов')));
   paint();wrap.value=()=>v;return wrap;
 }
+
+/* when may other people's posts appear in this channel */
+function policyEditor(p){
+  p=p||{mode:'asap',days:[0,1,2,3,4,5,6],from:'10:00',to:'22:00',tz:TZ};
+  let mode=p.mode;const days=new Set(p.days);
+  const from=input('time',p.from,{required:true}),to=input('time',p.to,{required:true});
+  const box=h('div',{class:'policy'});
+  const paint=()=>{
+    const dayRow=h('div',{class:'days'},DAYS.map((d,i)=>h('button',{type:'button',class:'pick'+(days.has(i)?' on':''),onclick:()=>{days.has(i)?days.delete(i):days.add(i);paint()}},d)));
+    const sg=seg([['asap','Сразу'],['window','В разрешённое время']],mode,m=>{mode=m;paint()});sg.classList.add('flat');
+    box.replaceChildren(sg,
+      mode==='window'?h('div',{class:'stack fade'},fieldBlock('Дни',dayRow),fieldBlock('С',from),fieldBlock('До',to),
+        h('small',{class:'muted tz'},'Время — по вашему часовому поясу: '+(p.tz||TZ))):h('small',{class:'muted'},'Пост партнёра встанет в очередь и выйдет без ожидания (с учётом интервала публикаций).'));
+  };
+  paint();
+  box.value=()=>{
+    if(mode==='window'&&!days.size)throw Error('Выберите хотя бы один разрешённый день.');
+    if(mode==='window'&&from.value>=to.value)throw Error('Время «С» должно быть раньше времени «До».');
+    return {mode,days:days.size?[...days]:[0,1,2,3,4,5,6],from:from.value||'10:00',to:to.value||'22:00',tz:TZ};
+  };
+  return box;
+}
+const policyField=p=>{const ed=policyEditor(p);const f=fieldBlock('Когда публиковать чужие посты у вас',ed,'Когда вашу заявку одобрят (или вы примете чужую), пост партнёра выйдет сразу или только в эти дни и часы. Время, выбранное вручную (отложить, слот автопилота), важнее.');f.value=ed.value;return f};
+
 function rulesFields(c){
   const f={tags:input('text',c?.tags.join(', '),{required:true,placeholder:'геншин, арты, конфешен'}),
     dni:input('text',c?.dni_words.join(', '),{placeholder:'казино, ставки'}),
     min:input('number',c?.min_subs??0,{required:true,min:0,max:100000000,step:1,inputmode:'numeric'}),dur:durationPicker(c?.vp_duration_hours??24)};
   const nodes=[fieldBlock('Теги',f.tags,'Через запятую. Общие теги поднимают канал выше в выдаче.'),fieldBlock('DNI — не рекламируем',f.dni,'Слова и фразы, которых не должно быть в названии и тегах партнёра.'),
     fieldBlock('Минимум подписчиков у партнёра',f.min),fieldBlock('Сколько живёт чужой пост у вас',f.dur)];
+  f.policy=policyField(c?.policy);nodes.push(f.policy);
   return {f,nodes};
 }
 function addScreen(){
@@ -454,7 +545,7 @@ function addScreen(){
     fieldBlock('Ссылка на РТ-пост',link,'Канал и пост проверятся автоматически.'),...nodes,submit,
     btn('Назад','line block',()=>{S.view=null;render()}));
   form.onsubmit=ev=>{ev.preventDefault();submit.disabled=true;submit.textContent='Проверяю канал…';
-    run(async()=>{try{await api('/channels','POST',{post_link:link.value,tags:f.tags.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value()});
+    run(async()=>{try{await api('/channels','POST',{post_link:link.value,tags:f.tags.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),policy:f.policy.value()});
       toast('Канал добавлен');S.view=null;S.tab='channels';await load()}finally{submit.disabled=false;submit.textContent='Проверить и добавить'}})};
   return h('div',{},heading('Новый канал','Всё делается здесь — в чат возвращаться не нужно.'),form);
 }
@@ -472,9 +563,9 @@ function editScreen(c){
     h('div',{class:'glass card admin-box'},h('div',{},h('b',{},'Участвую в поиске'),h('small',{},'Выключите, чтобы поставить визитку на паузу.')),active),
     save,btn('Назад','line block',()=>{S.view=null;render()}),
     h('div',{class:'cap preview-cap'},'Так визитку видят другие'),businessCard(c));
-  form.onsubmit=ev=>{ev.preventDefault();save.disabled=true;
-    run(async()=>{try{await api('/channels/'+c.id,'PUT',{tags:f.tags.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),interval:Number(interval.value),active:on,post_link:link.value});
-      toast('Сохранено');S.view=null;await load()}finally{save.disabled=false}})};
+  form.onsubmit=ev=>{ev.preventDefault();save.disabled=true;save.textContent='Сохраняю…';
+    run(async()=>{try{replaceChannel(await api('/channels/'+c.id,'PUT',{tags:f.tags.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),interval:Number(interval.value),active:on,post_link:link.value,policy:f.policy.value()}));
+      toast('Сохранено');S.view=null;await render()}finally{save.disabled=false;save.textContent='Сохранить'}})};
   return h('div',{},heading('Визитка канала',c.title),form);
 }
 

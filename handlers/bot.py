@@ -6,6 +6,7 @@ from aiogram.types import Message,CallbackQuery,MessageOriginChannel,ReplyKeyboa
 from aiogram.exceptions import TelegramAPIError
 from database import Database,DomainError
 from matching import parse_words
+from schedule import when_text
 from telegram_service import card,keyboard,inspect_channel,send_request,send_decision,extract_promo,link_button,app_button,post_url
 from config import Config
 
@@ -178,7 +179,7 @@ async def inbox(m:Message,db:Database,config:Config):
     for d in rows[:20]:
         buttons=[]
         if d['status']=='pending' and d['b_owner']==m.from_user.id:
-            buttons.append([('✅ Принять',f"decision:{d['id']}:yes"),('❌ Отклонить',f"decision:{d['id']}:no")])
+            buttons.append([('✅ Принять',f"decision:{d['id']}:yes"),('⏰ Отложить',f"later:{d['id']}"),('❌ Отклонить',f"decision:{d['id']}:no")])
         buttons.append([link_button('Открыть РТ-пост',post_url(partner_ch(d)))])
         buttons.append([app_button('Открыть в приложении',config.public_url+'/?tab=deals')])
         await m.answer(f"#{d['id']} · {d['a_title']} ↔ {d['b_title']}\n{d['status']}\n"
@@ -189,8 +190,38 @@ async def inbox(m:Message,db:Database,config:Config):
 @router.callback_query(F.data.regexp(r'^decision:\d+:(yes|no)$'))
 async def decision(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     _,did,action=q.data.split(':')
-    try: a,b,accepted,auto=await db.decide(q.from_user.id,int(did),action=='yes',await admin_on(db,config,q.from_user.id))
+    try: a,b,accepted,auto,times=await db.decide(q.from_user.id,int(did),action=='yes',await admin_on(db,config,q.from_user.id))
     except DomainError as e: return await q.answer(str(e),show_alert=True)
-    await q.answer('ВП принят' if accepted else 'Отклонено')
+    await q.answer(f"ВП принят — пост выйдет: {when_text(times[b['id']],b['tz'])}" if accepted and not auto else ('ВП принят' if accepted else 'Отклонено'),show_alert=accepted and not auto)
     await q.message.edit_reply_markup(reply_markup=None)
-    await send_decision(bot,a,b,accepted,auto)
+    await send_decision(bot,a,b,accepted,auto,times)
+
+POSTPONE={'tonight':('Сегодня 20:00',0,20),'tomorrow':('Завтра 12:00',1,12),'later':('Через 3 дня 12:00',3,12)}
+
+@router.callback_query(F.data.regexp(r'^later:\d+$'))
+async def later_menu(q:CallbackQuery):
+    did=q.data.split(':')[1]
+    await q.answer()
+    await q.message.edit_reply_markup(reply_markup=keyboard(*[[(label,f"postpone:{did}:{key}")] for key,(label,_,_) in POSTPONE.items()],[('← Назад',f"back:{did}")]))
+
+@router.callback_query(F.data.regexp(r'^back:\d+$'))
+async def back(q:CallbackQuery):
+    did=q.data.split(':')[1]
+    await q.answer()
+    await q.message.edit_reply_markup(reply_markup=keyboard([('✅ Принять',f"decision:{did}:yes"),('⏰ Отложить',f"later:{did}"),('❌ Отклонить',f"decision:{did}:no")]))
+
+@router.callback_query(F.data.regexp(r'^postpone:\d+:(tonight|tomorrow|later)$'))
+async def postpone(q:CallbackQuery,db:Database,bot:Bot,config:Config):
+    from datetime import datetime,timedelta,time
+    from zoneinfo import ZoneInfo
+    _,did,key=q.data.split(':')
+    deal=await db.pool.fetchrow('SELECT c.tz FROM vp_deals d JOIN channels c ON c.id=d.channel_b_id WHERE d.id=$1',int(did))
+    if not deal: return await q.answer('Заявка не найдена.',show_alert=True)
+    _,days,hour=POSTPONE[key]
+    zone=ZoneInfo(deal['tz'])
+    at=datetime.combine(datetime.now(zone).date()+timedelta(days=days),time(hour),tzinfo=zone)
+    try: a,b,accepted,auto,times=await db.decide(q.from_user.id,int(did),True,await admin_on(db,config,q.from_user.id),at)
+    except DomainError as e: return await q.answer(str(e),show_alert=True)
+    await q.answer('ВП принят и отложен',show_alert=False)
+    await q.message.edit_reply_markup(reply_markup=None)
+    await send_decision(bot,a,b,True,auto,times,postponed=True)
