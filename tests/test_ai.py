@@ -10,9 +10,26 @@ class Parse(unittest.TestCase):
         for bad in ('','нет','{oops}'):
             with self.assertRaises(AIError): parse_json(bad)
 
+class Picking(unittest.IsolatedAsyncioTestCase):
+    async def test_fast_proven_first_and_failed_skipped(self):
+        import time
+        c=OpenRouter('k');c.models={'a:free':False,'b:free':False};c.listed=time.time()
+        c.speed={'a:free':30,'b:free':5}
+        self.assertEqual(await c.pick(),'b:free')
+        c.penalize('b:free');self.assertEqual(await c.pick(),'a:free')
+        c.penalize('a:free');self.assertEqual(await c.pick(),'openrouter/free')
+    def test_list_filter(self):
+        from ai import usable
+        m=lambda i,ctx=100000:dict(id=i,context_length=ctx,architecture={'output_modalities':['text']})
+        self.assertTrue(usable(m('x/big-30b:free')))
+        for bad in ('x/lfm-3-1.7b:free','s/toolcall:free','~x/latest:free','x/paid'):
+            self.assertFalse(usable(m(bad)),bad)
+
 class FakeModel:
     """Rejects any post containing «казик»/«slot» — by meaning, as far as the test is concerned."""
     last_model='fake';last_error=None;paused=False
+    penalized=[]
+    def penalize(self,model,seconds=0): self.penalized=self.penalized+[model]
     def __init__(self):
         self.calls=[];self.fail=None
     async def chat(self,messages,max_tokens=0):
@@ -102,5 +119,14 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         await self.db.set_promo(2,bad,2,{'text':'теперь только арты','entities':[]})
         self.assertEqual(await self.status(bad),'pending')
         await self.ai.sweep();self.assertEqual(await self.status(bad),'ok')
+
+
+    async def test_careless_model_is_not_believed(self):
+        a=await self.add(1,'A','slot')
+        async def chat(messages,max_tokens=0): return json.dumps({'results':[{'n':n,'block':False} for n in range(5)]}),'lazy'
+        self.model.chat=chat
+        await self.ai.sweep()
+        self.assertEqual(await self.status(a),'pending')      # it passed the casino control: answer thrown away
+        self.assertIn('lazy',self.model.penalized)
 
 if __name__=='__main__': unittest.main()

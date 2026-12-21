@@ -332,12 +332,12 @@ async function searchScreen(my){
       const res=await api(`/channels/${own.id}/candidates`);if(my!==S.epoch)return;
       const fresh=res.items.filter(c=>!seen.has(c.id));fresh.forEach(c=>seen.add(c.id));
       const was=left;left=res.checking;
-      status.hidden=!left;status.textContent=res.paused?`Лимит бесплатной нейронки исчерпан: ${left} каналов проверятся позже.`:`Проверяю ещё ${left} на ваш DNI…`;
+      status.hidden=!left;status.textContent=res.paused?`Лимит бесплатной нейронки исчерпан: ${left} каналов проверятся позже.`:`Проверяю ещё ${left} на ваш DNI — это может занять пару минут. Можно не ждать: результат сохранится.`;
       if(!pile){pile=make(fresh);holder.replaceChildren(pile)}
       else if(fresh.length)pile.add(fresh);
       else if(was&&!left&&!pile.left())holder.replaceChildren(pile=make([]));
       // tabs switched or screen re-rendered -> epoch changes and polling stops
-      if(left&&!res.paused&&tries<40)setTimeout(()=>{if(my===S.epoch)pull(tries+1)},4000);
+      if(left&&!res.paused&&tries<90)setTimeout(()=>{if(my===S.epoch)pull(tries+1)},5000);
     }catch(err){if(my===S.epoch){status.hidden=true;if(!pile)holder.replaceChildren();showError(err.message)}}
   };
   await pull(0);
