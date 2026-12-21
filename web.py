@@ -13,6 +13,7 @@ from linkpreview import fetch_image
 from datetime import datetime,timedelta,timezone,time as dtime
 from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 from autopilot import next_slot
+from ai import AIError
 from schedule import when_text
 from telegram_service import send_report,notify,send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
 from aiogram.exceptions import TelegramAPIError,TelegramBadRequest
@@ -35,6 +36,7 @@ def public(ch,user=None,owners=None):
              photo=hashlib.md5(pic.encode()).hexdigest()[:10] if pic else None,
              own=user is not None and ch['owner_id']==user,show_owner=ch['show_owner'],admin=owner_card(ch,owners),
              auto='auto_enabled' in ch.keys() and bool(ch['auto_enabled']),
+             mod=ch['mod_status'] if user==ch['owner_id'] else None,mod_reason=ch['mod_reason'] if user==ch['owner_id'] else None,
              policy={'mode':ch['accept_mode'],'days':list(ch['window_days']),'from':ch['window_from'].strftime('%H:%M'),
                      'to':ch['window_to'].strftime('%H:%M'),'tz':ch['tz'],'set':ch['policy_set']})
     return d
@@ -66,9 +68,9 @@ async def admin_flag(r):
     return r['user'] in r.app['config'].admin_ids and await r.app['db'].admin_mode(r['user'])
 
 def check_rules(d):
-    tags,dni=parse_words(d['tags']),parse_words(d.get('dni') or '')
+    tags,dni=[],parse_words(d.get('dni') or '')   # topics were dropped: the RT post speaks for itself
     minimum,duration=int(d['min_subs']),int(d['duration'])
-    if not tags or any(len(x)>80 for x in tags+dni) or not 0<=minimum<=100_000_000 or duration not in (12,24):
+    if any(len(x)>80 for x in dni) or not 0<=minimum<=100_000_000 or duration not in (12,24):
         raise ValueError()
     return tags,dni,minimum,duration
 
@@ -146,17 +148,71 @@ async def create_channel(r):
     cid=await db.register(r['user'],chat.id,chat.title,chat.username,count,tags,dni,minimum,duration,mid,promo=promo)
     if d.get('policy'):
         await db.set_policy(r['user'],cid,*parse_policy(d['policy']))
+    check_soon(r)
     return response({'id':cid})
 
 async def candidates(r):
-    rows=await r.app['db'].candidates(r['user'],int(r.match_info['cid']),await admin_flag(r))
-    return response(await pubs(r,rows))
+    db,cid=r.app['db'],int(r.match_info['cid'])
+    rows=await db.candidates(r['user'],cid,await admin_flag(r))
+    ai,checking=r.app.get('moderator'),0
+    if ai and rows:
+        rows,checking=await ai.filter(await db.owned(r['user'],cid),rows)
+    return response({'items':await pubs(r,rows),'checking':checking,'paused':bool(ai and ai.client.paused)})
 
 async def swipe(r):
     data=await r.json()
     result=await r.app['db'].swipe(r['user'],int(r.match_info['cid']),int(data['target']),data['action'],await admin_flag(r),
                                    data.get('revive') is True)
     await send_request(r.app['bot'],result,r.app['config'].public_url+'/?tab=deals')
+    return response({'ok':True})
+
+def check_soon(r):
+    """A new or replaced RT post: run the AI check in the background right away."""
+    ai=r.app.get('moderator')
+    if ai:
+        task=asyncio.create_task(ai.sweep())
+        r.app['bg'].add(task);task.add_done_callback(r.app['bg'].discard)
+
+async def admin_ai(r):
+    require_admin(r)
+    db,ai=r.app['db'],r.app.get('moderator')
+    blocked,dni=await db.rejections()
+    return response({'enabled':ai is not None,'paused':bool(ai and ai.client.paused),
+        'model':ai and ai.client.last_model,'error':ai and ai.client.last_error,
+        'notes':[dict(x) for x in await db.ai_notes()],
+        'blocked':[{'id':c['id'],'title':c['title'],'reason':c['mod_reason'],'rt_url':post_url(c)} for c in blocked],
+        'dni':[{'key':x['key'],'post':x['post_title'],'channel':x['dni_title'],'dni':x['dni_words'],'reason':x['reason']} for x in dni]})
+
+async def admin_ai_chat(r):
+    require_admin(r)
+    ai=r.app.get('moderator')
+    if not ai: raise DomainError('Нейронка не подключена: задайте OPENROUTER_API_KEY.')
+    history=[{'role':m['role'],'content':str(m['content'])[:2000]} for m in (await r.json())['messages'][-12:]
+             if m.get('role') in ('user','assistant')]
+    if not history: raise ValueError()
+    try:
+        return response(await ai.talk(history))
+    except AIError as e:
+        raise DomainError('Модель не ответила: '+str(e)[:200])
+
+async def admin_ai_note(r):
+    require_admin(r)
+    text=' '.join(str((await r.json())['text']).split())[:300]
+    if not text: raise ValueError()
+    await r.app['db'].add_note(text)
+    check_soon(r)
+    return response({'ok':True})
+
+async def admin_ai_forget(r):
+    require_admin(r)
+    await r.app['db'].delete_note(int(r.match_info['id']))
+    return response({'ok':True})
+
+async def admin_ai_allow(r):
+    require_admin(r)
+    d=await r.json()
+    if d.get('channel'): await r.app['db'].approve_post(int(d['channel']))
+    else: await r.app['db'].allow_verdict(str(d['key']))
     return response({'ok':True})
 
 async def photo(r):
@@ -299,6 +355,7 @@ async def settings(r):
         if target.id!=channel['tg_channel_id']:
             raise DomainError('РТ-пост должен быть из этого же канала.')
         await db.set_promo(r['user'],cid,mid,await fetch_promo(r.app['bot'],r['user'],channel['tg_channel_id'],mid))
+        check_soon(r)
     await db.update_settings(r['user'],cid,tags,dni,minimum,duration,interval,d['active'])
     if d.get('policy'):
         await db.set_policy(r['user'],cid,*parse_policy(d['policy']))
@@ -376,6 +433,11 @@ def routes(app):
     app.router.add_get('/api/admin/overview',admin_overview)
     app.router.add_delete('/api/admin/channels/{cid}',admin_delete_channel)
     app.router.add_post('/api/admin/ban',admin_ban)
+    app.router.add_get('/api/admin/ai',admin_ai)
+    app.router.add_post('/api/admin/ai/chat',admin_ai_chat)
+    app.router.add_post('/api/admin/ai/notes',admin_ai_note)
+    app.router.add_delete('/api/admin/ai/notes/{id}',admin_ai_forget)
+    app.router.add_post('/api/admin/ai/allow',admin_ai_allow)
     app.router.add_put('/api/channels/{cid}/policy',put_policy)
     app.router.add_get('/api/deals',deals)
     app.router.add_post('/api/deals/{did}/decision',decision)

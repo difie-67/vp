@@ -8,7 +8,7 @@ def parse_words(value):
     return list(dict.fromkeys(normalize(x) for x in re.split(r'[,\n]+', value) if normalize(x)))[:30]
 
 def blocked(words, channel):
-    fields = [normalize(channel['title']), *(normalize(x) for x in channel['tags'])]
+    fields = [normalize(channel['title'])]
     return any(re.search(r'(?<!\w)' + re.escape(normalize(w)) + r'(?!\w)', f)
                for w in words if normalize(w) for f in fields)
 

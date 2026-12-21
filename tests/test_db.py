@@ -8,7 +8,7 @@ from database import Database,DomainError
 class Flow(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
-        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports RESTART IDENTITY CASCADE')
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports,ai_verdicts,ai_notes RESTART IDENTITY CASCADE')
         self.a=await self.db.register(10,-100123,'A','a',100,['art'],[],50,12,1)
         self.b=await self.db.register(20,-100456,'B','b',90,['art'],[],100,24,2)
     async def asyncTearDown(self):
@@ -91,7 +91,7 @@ class Flow(unittest.IsolatedAsyncioTestCase):
     async def test_admin_mode_same_owner(self):
         c=await self.db.register(10,-100999,'C','c',100,['art'],[],0,12,3)
         self.assertEqual([x['id'] for x in await self.db.candidates(10,self.a)],[self.b])
-        self.assertEqual([x['id'] for x in await self.db.candidates(10,self.a,True)],[self.b,c])
+        self.assertEqual([x['id'] for x in await self.db.candidates(10,self.a,True)],[c,self.b])   # closest audience first
         with self.assertRaises(DomainError): await self.db.swipe(10,self.a,c,'like')
         d,_,_=await self.db.swipe(10,self.a,c,'like',True)
         with self.assertRaises(DomainError): await self.db.decide(10,d['id'],True)

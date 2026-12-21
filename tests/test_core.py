@@ -33,7 +33,7 @@ class Match(unittest.TestCase):
         self.b['min_subs']=101
         self.assertFalse(compatible(self.a,self.b))
     def test_dni(self):
-        self.b['dni_words']=['Геншин']
+        self.b['dni_words']=['genshin']   # plain DNI words are matched against the title; meaning is the AI's job
         self.assertFalse(compatible(self.a,self.b))
     def test_title_dni(self):
         self.a['dni_words']=['арт']

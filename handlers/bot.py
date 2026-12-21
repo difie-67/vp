@@ -7,7 +7,7 @@ from aiogram.exceptions import TelegramAPIError
 from database import Database,DomainError
 from matching import parse_words
 from schedule import when_text
-from telegram_service import notify_post_edited,card,keyboard,inspect_channel,send_request,send_decision,extract_promo,link_button,app_button,post_url
+from telegram_service import notify,notify_post_edited,card,keyboard,inspect_channel,send_request,send_decision,extract_promo,link_button,app_button,post_url
 from config import Config
 from middleware import Guard
 
@@ -19,7 +19,6 @@ router.callback_query.outer_middleware(Guard())
 
 class Registration(StatesGroup):
     channel=State()
-    tags=State()
     dni=State()
     minimum=State()
     duration=State()
@@ -73,17 +72,8 @@ async def channel(m:Message,state:FSMContext,bot:Bot,db:Database):
     except (TelegramAPIError,DomainError) as e:
         return await m.answer(str(e) if isinstance(e,DomainError) else 'Не удалось проверить канал. Проверьте права бота.')
     await state.update_data(chat_id=chat.id)
-    await state.set_state(Registration.tags)
-    await m.answer(f'Канал: {chat.title} · {count} ПДП\nВведите теги через запятую (например: геншин, арты, конфешен).')
-
-@router.message(Registration.tags)
-async def tags(m:Message,state:FSMContext):
-    words=parse_words(m.text or '')
-    if not words or any(len(x)>80 for x in words):
-        return await m.answer('Введите хотя бы один тег (до 80 символов каждый).')
-    await state.update_data(tags=words)
     await state.set_state(Registration.dni)
-    await m.answer('Введите DNI через запятую или «нет».')
+    await m.answer(f'Канал: {chat.title} · {count} ПДП\nDNI — что вы не рекламируете? Напишите своими словами через запятую или «нет».')
 
 @router.message(Registration.dni)
 async def dni(m:Message,state:FSMContext):
@@ -126,7 +116,7 @@ async def promo(m:Message,state:FSMContext,bot:Bot,db:Database,config:Config):
     try:
         preview=extract_promo(m)
         chat,count=await inspect_channel(bot,d['chat_id'],m.from_user.id)
-        await db.register(m.from_user.id,chat.id,chat.title,chat.username,count,d['tags'],d['dni'],
+        await db.register(m.from_user.id,chat.id,chat.title,chat.username,count,[],d['dni'],
                           d['min_subs'],d['duration'],origin.message_id,promo=preview)
     except (TelegramAPIError,DomainError) as e:
         return await m.answer(str(e) if isinstance(e,DomainError) else 'Проверьте права на канал и повторите.')
@@ -142,8 +132,13 @@ async def my_channels(m:Message,db:Database):
             reply_markup=keyboard([('🔍 Искать ВП',f"search:{ch['id']}")],[link_button('Открыть РТ-пост',post_url(ch))]),
             link_preview_options=LinkPreviewOptions(is_disabled=True))
 
-async def show_candidate(m,user,cid,db,admin=False):
-    rows=await db.candidates(user,cid,admin)
+async def show_candidate(m,user,cid,db,admin=False,ai=None):
+    try: rows=await db.candidates(user,cid,admin)
+    except DomainError as e: return await m.answer(str(e))
+    checking=0
+    if ai and rows:
+        rows,checking=await ai.filter(await db.owned(user,cid),rows)
+    if not rows and checking: return await m.answer(f'Проверяю {checking} кандидатов на соответствие DNI. Нажмите «Искать ВП» ещё раз через минуту.')
     if not rows: return await m.answer('Подходящих каналов пока нет.')
     b=rows[0]
     markup=keyboard(
@@ -156,13 +151,13 @@ async def show_candidate(m,user,cid,db,admin=False):
     await m.answer(card(b),reply_markup=markup,link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 @router.callback_query(F.data.regexp(r'^search:\d+$'))
-async def search(q:CallbackQuery,db:Database,config:Config):
-    try: await show_candidate(q.message,q.from_user.id,int(q.data.split(':')[1]),db,await admin_on(db,config,q.from_user.id))
+async def search(q:CallbackQuery,db:Database,config:Config,moderator=None):
+    try: await show_candidate(q.message,q.from_user.id,int(q.data.split(':')[1]),db,await admin_on(db,config,q.from_user.id),moderator)
     except DomainError as e: return await q.answer(str(e),show_alert=True)
     await q.answer()
 
 @router.callback_query(F.data.regexp(r'^swipe:\d+:\d+:(like|dislike|ban)$'))
-async def swipe(q:CallbackQuery,db:Database,bot:Bot,config:Config):
+async def swipe(q:CallbackQuery,db:Database,bot:Bot,config:Config,moderator=None):
     _,cid,target,action=q.data.split(':')
     admin=await admin_on(db,config,q.from_user.id)
     try: result=await db.swipe(q.from_user.id,int(cid),int(target),action,admin)
@@ -170,7 +165,7 @@ async def swipe(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     await q.answer('Заявка отправлена' if result else 'Сохранено')
     await q.message.edit_reply_markup(reply_markup=None)
     await send_request(bot,result,config.public_url+'/?tab=deals')
-    await show_candidate(q.message,q.from_user.id,int(cid),db,admin)
+    await show_candidate(q.message,q.from_user.id,int(cid),db,admin,moderator)
 
 def partner_ch(d):
     return dict(username=d['a_username'],tg_channel_id=d['a_tg'],promo_post_message_id=d['a_promo_mid'])
@@ -232,7 +227,7 @@ async def postpone(q:CallbackQuery,db:Database,bot:Bot,config:Config):
 
 # ---------- edited RT posts ----------
 @router.edited_channel_post()
-async def rt_post_edited(m:Message,bot:Bot,db:Database):
+async def rt_post_edited(m:Message,bot:Bot,db:Database,moderator=None):
     ch=await db.pool.fetchrow('''SELECT * FROM channels WHERE tg_channel_id=$1 AND promo_post_message_id=$2
         AND deleted_at IS NULL''',m.chat.id,m.message_id)
     if not ch:
@@ -242,7 +237,9 @@ async def rt_post_edited(m:Message,bot:Bot,db:Database):
     except DomainError:
         return
     await db.store_promo(ch['id'],ch['promo_post_message_id'],promo)
+    await db.mark_post(ch['id'])
     await notify_post_edited(bot,db,await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1',ch['id']))
+    if moderator: await moderator.sweep()
 
 @router.callback_query(F.data=='edits:off')
 async def edits_off(q:CallbackQuery,db:Database):
@@ -267,11 +264,16 @@ async def cancel(q:CallbackQuery,db:Database,bot:Bot):
             await notify(bot,ch['owner_id'],f"ВП с «{ch['title']}» отменён партнёром.")
 
 # ---------- admins: one-tap actions under a report ----------
-@router.callback_query(F.data.regexp(r'^adm:(del|ban):\d+$'))
+@router.callback_query(F.data.regexp(r'^adm:(del|ban|ok):\d+$'))
 async def admin_action(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     if q.from_user.id not in config.admin_ids:
         return await q.answer('Недоступно.',show_alert=True)
     _,kind,ident=q.data.split(':');ident=int(ident)
+    if kind=='ok':
+        try: ch=await db.approve_post(ident)
+        except DomainError as e: return await q.answer(str(e),show_alert=True)
+        await notify(bot,ch['owner_id'],f"Проверка пройдена: «{ch['title']}» снова в поиске.")
+        return await q.answer('Канал пропущен.',show_alert=True)
     if kind=='ban':
         if ident in config.admin_ids: return await q.answer('Администратора заблокировать нельзя.',show_alert=True)
         await db.ban(q.from_user.id,ident,True)

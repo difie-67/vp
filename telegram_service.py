@@ -26,7 +26,7 @@ def post_url(ch):
 
 def card(ch):
     return (f"{ch['title']}\nПДП: {ch['subs_count']} · порог: {ch['min_subs']}\n"
-            f"Теги: {', '.join(ch['tags']) or '—'}\nDNI: {', '.join(ch['dni_words']) or '—'}\n"
+            f"DNI: {', '.join(ch['dni_words']) or '—'}\n"
             f"Размещение чужого поста: {ch['vp_duration_hours']} ч\n"
             f"РТ-пост: {post_url(ch)}")[:3500]
 
@@ -215,3 +215,15 @@ async def notify_post_edited(bot,db,ch):
                                    reply_markup=keyboard(*[b for b in buttons if b]))
         except TelegramAPIError:
             await notify(bot,user,(ch['promo_text'] or 'Не удалось показать пост — откройте его по ссылке.')[:3500],keyboard(*[b for b in buttons if b]))
+
+async def send_blocked(bot,db,admin_ids,ch,reason):
+    """The AI rejected an RT post: tell the owner why, give admins a one-tap override."""
+    why=reason or 'запрещённая тематика'
+    await notify(bot,ch['owner_id'],f"РТ-пост канала «{ch['title']}» не прошёл проверку: {why}. Канал скрыт из поиска. "
+                 "Замените пост в настройках; если это ошибка, администраторы уже получили уведомление.")
+    owner=await db.profile(ch['owner_id'])
+    text=(f"🤖 Нейронка отклонила РТ-пост «{ch['title']}»: {why}\nВладелец: {person_line(owner,ch['owner_id'])}\n\n"
+          f"«{(ch['promo_text'] or '')[:300]}»")
+    for admin in admin_ids:
+        await notify(bot,admin,text,keyboard([link_button('Открыть РТ-пост',post_url(ch))],
+            [('✅ Это ошибка, пропустить',f"adm:ok:{ch['id']}")],[('🗑 Удалить визитку',f"adm:del:{ch['id']}")]))
