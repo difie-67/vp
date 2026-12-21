@@ -73,6 +73,7 @@ class OpenRouter:
         self.speed={}           # id -> seconds of the last good answer
         self.cooldown={}        # id -> do not use before
         self.last_model=None
+        self.last_reasoning=None
         self.last_error=None
 
     @property
@@ -111,6 +112,7 @@ class OpenRouter:
         """-> (answer text, model that answered)"""
         if self.paused:
             raise RateLimited('лимит запросов, ждём')
+        self.last_reasoning=None
         async with self.lock:                                   # one request at a time, spaced for 20/min
             model=await self.pick()
             body={'model':model,'messages':messages,'temperature':0,'max_tokens':max_tokens}
@@ -140,7 +142,8 @@ class OpenRouter:
             self.penalize(model,86400 if status==404 else 1800)
             raise AIError(self.last_error)
         try:
-            answer=data['choices'][0]['message']['content']
+            message=data['choices'][0]['message']
+            answer,self.last_reasoning=message['content'],message.get('reasoning')
         except (KeyError,IndexError,TypeError):
             answer=None
         if not answer:
@@ -169,11 +172,14 @@ class Moderator:
         notes=[r['text'] for r in await self.db.ai_notes()]
         answer,model=await self.client.chat([{'role':'system','content':system_prompt(notes)},
             {'role':'user','content':instruction+'\n\n'+json.dumps(payload,ensure_ascii=False)}])
+        return answer,model
+
+    async def journal(self,started,model,ok,note,answer):
+        """Everything the model said (and thought), so admins do not have to guess."""
         try:
-            return parse_json(answer),model
-        except AIError:
-            self.client.penalize(model)
-            raise
+            await self.db.add_ai_log(model,time.monotonic()-started,ok,note,getattr(self.client,'last_reasoning',None),answer)
+        except Exception:
+            log.exception('Could not write the AI journal')
 
     def controls(self,data,model,first,field):
         """The last two items are the control examples (bad, then good)."""
@@ -232,19 +238,31 @@ class Moderator:
             items.append({'n':n,'post':posts.setdefault(post,f'p{len(posts)}'),'dni':rules.setdefault(dni,f'd{len(rules)}')})
         for k,post in enumerate((BAD_POST,GOOD_POST)):
             items.append({'n':len(batch)+k,'post':posts.setdefault(post,f'p{len(posts)}'),'dni':rules.setdefault(CONTROL_DNI,f'd{len(rules)}')})
-        data,model=await self.ask(
-            'Для каждого элемента checks реши, попадает ли пост под список dni («что этот канал не рекламирует»): '
-            'учитывай смысл, синонимы, намёки и сленг, а не только совпадение слов. Ответь ТОЛЬКО JSON вида '
-            '{"results":[{"n":0,"hit":false,"reason":""}]}; reason — до 80 символов по-русски, только когда hit=true.',
-            {'posts':{v:k for k,v in posts.items()},'dni':{v:k for k,v in rules.items()},'checks':items})
-        self.controls(data,model,len(batch),'hit')
+        started,model,answer=time.monotonic(),None,None
+        note=f'проверка {len(batch)} пост(ов)'
+        try:
+            answer,model=await self.ask(
+                'Для каждого элемента checks реши, попадает ли пост под список dni («что этот канал не рекламирует»): '
+                'учитывай смысл, синонимы, намёки и сленг, а не только совпадение слов. Ответь ТОЛЬКО JSON вида '
+                '{"results":[{"n":0,"hit":false,"reason":""}]}; reason — всегда, по-русски, до 200 символов: почему пост попадает или не попадает под dni.',
+                {'posts':{v:k for k,v in posts.items()},'dni':{v:k for k,v in rules.items()},'checks':items})
+            try:
+                data=parse_json(answer)
+            except AIError:
+                self.client.penalize(model)
+                raise
+            self.controls(data,model,len(batch),'hit')
+        except AIError as e:
+            await self.journal(started,model,False,f'{note}: {e}',answer)
+            raise
+        await self.journal(started,model,True,note,answer)
         got=0
         for row in data.get('results') or []:
             n=row.get('n') if isinstance(row,dict) else None
             if type(n) is int and 0<=n<len(batch) and type(row.get('hit')) is bool:
                 key,(_,_,src,dst)=batch[n]
                 if key in self.queue:
-                    await self.db.save_verdict(key,not row['hit'],str(row.get('reason') or '')[:200],model,src,dst)
+                    await self.db.save_verdict(key,not row['hit'],str(row.get('reason') or '')[:300],model,src,dst)
                     del self.queue[key];got+=1
         if not got:
             raise AIError('ответ без вердиктов')
@@ -259,3 +277,9 @@ class Moderator:
         answer=re.sub(r'<think>.*?</think>','',answer,flags=re.S).strip()
         m=re.search(r'^\W*ПАМЯТКА:\s*(.+)$',answer,flags=re.M)
         return {'reply':(answer[:m.start()].strip() if m else answer) or 'Понял.','note':m.group(1).strip(' *_')[:300] if m else None,'model':model}
+
+    def forget(self,channel):
+        """Drop queued checks of a channel whose DNI is being changed: no quota for outdated questions."""
+        for key,(_,_,_,dst) in list(self.queue.items()):
+            if dst==channel:
+                del self.queue[key]

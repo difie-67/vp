@@ -68,7 +68,7 @@ class Promo(unittest.TestCase):
                   video=None,animation=None,document=None,text=None,caption='hello',caption_entities=None,entities=None,link_preview_options=None)
         return SimpleNamespace(**{**base,**kw})
     def test_photo(self):
-        self.assertEqual(extract_promo(self.msg()),{'text':'hello','media':'photo','photo_id':'big','entities':[],'link':None})
+        self.assertEqual(extract_promo(self.msg()),{'text':'hello','media':'photo','photo_id':'big','photo_uid':None,'entities':[],'link':None})
     def test_video_thumbnail(self):
         m=self.msg(content_type='video',photo=None,video=SimpleNamespace(thumbnail=SimpleNamespace(file_id='t')))
         self.assertEqual(extract_promo(m)['photo_id'],'t')

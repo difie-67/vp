@@ -45,10 +45,11 @@ class FakeModel:
 class Flow(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
-        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports,ai_verdicts,ai_notes RESTART IDENTITY CASCADE')
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports,ai_verdicts,ai_notes,ai_log,channel_banners RESTART IDENTITY CASCADE')
         self.model=FakeModel()
         self.ai=Moderator(self.db,self.model)
     async def asyncTearDown(self):
+        if self.ai.task: await self.ai.task
         await self.db.pool.close()
     async def add(self,owner,name,text,dni=()):
         return await self.db.register(owner,-100000-owner,name,None,100,[],list(dni),0,12,1,promo={'text':text,'entities':[]})
@@ -65,9 +66,11 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(([x['id'] for x in ready],waiting),([b],0))       # C breaks A's DNI, A's post breaks D's
         self.assertEqual(len(self.model.calls),1)                          # all pairs in one request
         await self.ai.filter(me,rows);self.assertEqual(len(self.model.calls),1)
-        dni=await self.db.rejections()
-        self.assertEqual(len(dni),2)
-        await self.db.allow_verdict(dni[0]['key'])
+        journal=await self.db.verdicts_journal()
+        dni=[x for x in journal if not x['allowed']]
+        self.assertEqual((len(journal),len(dni)),(4,2))                    # allowed pairs are logged too
+        self.assertEqual([(x['ok'],x['model']) for x in await self.db.ai_log()],[(True,'fake')])
+        await self.db.set_verdict(dni[0]['key'],True)
         self.assertEqual(len((await self.ai.filter(me,rows))[0]),2)
 
     async def test_model_down_withholds(self):

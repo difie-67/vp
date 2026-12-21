@@ -29,11 +29,12 @@ PHOTOS={}  # file_id -> (bytes, content_type); small in-memory cache for card ba
 
 def public(ch,user=None,owners=None):
     d={k:ch[k] for k in ('id','title','username','subs_count','tags','dni_words','min_subs','vp_duration_hours','post_interval_minutes','is_active')}
-    pic=ch['promo_photo_id'] or ch['promo_link']
+    pic=ch['banner_hash'] or ch['promo_photo_id'] or ch['promo_link']
     ents=ch['promo_entities']
     d.update(rt_url=post_url(ch),rt_text=ch['promo_text'] or '',rt_media=ch['promo_media'],
              rt_entities=json.loads(ents) if isinstance(ents,str) else (ents or []),rt_synced=ents is not None,
              photo=hashlib.md5(pic.encode()).hexdigest()[:10] if pic else None,
+             banner=ch['banner_hash'] is not None,
              own=user is not None and ch['owner_id']==user,show_owner=ch['show_owner'],admin=owner_card(ch,owners),
              auto='auto_enabled' in ch.keys() and bool(ch['auto_enabled']),
              policy={'mode':ch['accept_mode'],'days':list(ch['window_days']),'from':ch['window_from'].strftime('%H:%M'),
@@ -167,11 +168,13 @@ async def swipe(r):
 async def admin_ai(r):
     require_admin(r)
     db,ai=r.app['db'],r.app.get('moderator')
-    dni=await db.rejections()
-    return response({'enabled':ai is not None,'paused':bool(ai and ai.client.paused),
+    return response({'enabled':ai is not None,'paused':bool(ai and ai.client.paused),'queued':len(ai.queue) if ai else 0,
         'model':ai and ai.client.last_model,'error':ai and ai.client.last_error,
         'notes':[dict(x) for x in await db.ai_notes()],
-        'dni':[{'key':x['key'],'post':x['post_title'],'channel':x['dni_title'],'dni':x['dni_words'],'reason':x['reason']} for x in dni]})
+        'verdicts':[{'key':x['key'],'allowed':x['allowed'],'post':x['post_title'],'channel':x['dni_title'],'dni':x['dni_words'],
+                     'reason':x['reason'],'model':x['model'],'at':x['created_at'],'text':(x['promo_text'] or '')[:600]}
+                    for x in await db.verdicts_journal()],
+        'log':[dict(x) for x in await db.ai_log()]})
 
 async def admin_ai_chat(r):
     require_admin(r)
@@ -200,11 +203,29 @@ async def admin_ai_forget(r):
 async def admin_ai_allow(r):
     require_admin(r)
     d=await r.json()
-    await r.app['db'].allow_verdict(str(d['key']))
+    await r.app['db'].set_verdict(str(d['key']),d.get('allowed') is not False)
     return response({'ok':True})
 
+async def admin_ai_recheck(r):
+    require_admin(r)
+    await r.app['db'].clear_verdicts()
+    return response({'ok':True})
+
+def image_type(data):
+    """Only real raster pictures are shown: anything else would be a broken-image square on the card."""
+    if data[:3]==b'\xff\xd8\xff': return 'image/jpeg'
+    if data[:8]==b'\x89PNG\r\n\x1a\n': return 'image/png'
+    if data[:4]==b'GIF8': return 'image/gif'
+    if data[:4]==b'RIFF' and data[8:12]==b'WEBP': return 'image/webp'
+    return None
+
 async def photo(r):
-    ch=await r.app['db'].pool.fetchrow('SELECT promo_photo_id,promo_link FROM channels WHERE id=$1',int(r.match_info['cid']))
+    db,cid=r.app['db'],int(r.match_info['cid'])
+    cache={'Cache-Control':'private, max-age=86400'}   # safe: the client's URL carries the picture's version
+    own=await db.banner(cid)
+    if own:
+        return web.Response(body=own['data'],content_type=own['mime'],headers=cache)
+    ch=await db.pool.fetchrow('SELECT promo_photo_id,promo_link FROM channels WHERE id=$1',cid)
     key=ch and (ch['promo_photo_id'] or ch['promo_link'])
     if not key:
         raise web.HTTPNotFound()
@@ -212,16 +233,39 @@ async def photo(r):
         if ch['promo_photo_id']:
             bot=r.app['bot']
             file=await bot.get_file(key)
-            buf=await bot.download_file(file.file_path)
-            PHOTOS[key]=(buf.read(),mimetypes.guess_type(file.file_path)[0] or 'image/jpeg')
+            data=(await bot.download_file(file.file_path)).read()
         else:
             got=await fetch_image(key)   # link-preview banner of the post
-            if not got:
-                raise web.HTTPNotFound()
-            PHOTOS[key]=got
+            data=got[0] if got else b''
+        kind=image_type(data)
+        if not kind:
+            log.warning('Channel %s: the post picture is not a raster image (%s bytes)',cid,len(data))
+            raise web.HTTPNotFound()
+        PHOTOS[key]=(data,kind)
         while len(PHOTOS)>80: PHOTOS.pop(next(iter(PHOTOS)))
     data,kind=PHOTOS[key]
-    return web.Response(body=data,content_type=kind,headers={'Cache-Control':'private, max-age=86400'})
+    return web.Response(body=data,content_type=kind,headers=cache)
+
+async def put_banner(r):
+    data=await r.read()
+    kind=image_type(data)
+    if not kind or len(data)>900_000:
+        raise DomainError('Нужна картинка JPG, PNG или WEBP до 900 КБ.')
+    db,cid=r.app['db'],int(r.match_info['cid'])
+    await db.set_banner(r['user'],cid,data,kind)
+    return response(public(await db.owned(r['user'],cid),r['user']))
+
+async def delete_banner(r):
+    db,cid=r.app['db'],int(r.match_info['cid'])
+    await db.set_banner(r['user'],cid,None,None)
+    return response(public(await db.owned(r['user'],cid),r['user']))
+
+async def admin_forget(r):
+    require_admin(r)
+    d=await r.json()
+    cid=d.get('channel')
+    await r.app['db'].forget(int(cid) if cid else None,d.get('bans') is True)
+    return response({'ok':True})
 
 async def one_emoji(bot,sticker):
     fid,kind=(sticker.file_id,'video') if sticker.is_video else (sticker.file_id,'img')
@@ -343,6 +387,8 @@ async def settings(r):
         if target.id!=channel['tg_channel_id']:
             raise DomainError('РТ-пост должен быть из этого же канала.')
         await db.set_promo(r['user'],cid,mid,await fetch_promo(r.app['bot'],r['user'],channel['tg_channel_id'],mid))
+    if r.app.get('moderator') and sorted(dni)!=sorted(channel['dni_words']):
+        r.app['moderator'].forget(cid)
     await db.update_settings(r['user'],cid,tags,dni,minimum,duration,interval,d['active'])
     if d.get('policy'):
         await db.set_policy(r['user'],cid,*parse_policy(d['policy']))
@@ -425,6 +471,10 @@ def routes(app):
     app.router.add_post('/api/admin/ai/notes',admin_ai_note)
     app.router.add_delete('/api/admin/ai/notes/{id}',admin_ai_forget)
     app.router.add_post('/api/admin/ai/allow',admin_ai_allow)
+    app.router.add_post('/api/admin/ai/recheck',admin_ai_recheck)
+    app.router.add_post('/api/admin/forget',admin_forget)
+    app.router.add_put('/api/channels/{cid}/banner',put_banner)
+    app.router.add_delete('/api/channels/{cid}/banner',delete_banner)
     app.router.add_put('/api/channels/{cid}/policy',put_policy)
     app.router.add_get('/api/deals',deals)
     app.router.add_post('/api/deals/{did}/decision',decision)
