@@ -26,7 +26,7 @@ def post_url(ch):
 
 def card(ch):
     return (f"{ch['title']}\nПДП: {ch['subs_count']} · порог: {ch['min_subs']}\n"
-            f"Теги: {', '.join(ch['tags']) or '—'}\nDNI: {', '.join(ch['dni_words']) or '—'}\n"
+            f"DNI: {', '.join(ch['dni_words']) or '—'}\n"
             f"Размещение чужого поста: {ch['vp_duration_hours']} ч\n"
             f"РТ-пост: {post_url(ch)}")[:3500]
 

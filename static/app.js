@@ -179,8 +179,7 @@ function businessCard(ch,{badge,status,terms,cls='',footer}={}){
         h('h2',{},ch.title),ch.username&&h('div',{class:'handle'},'@'+ch.username),ownerLine(ch)),
       ch.photo?null:mascot('cheer')),
     factsLine(ch),post(ch),
-    h('div',{class:'rules'},h('div',{class:'cap'},'Тематика'),tiles(ch.tags),
-      ch.dni_words.length?[h('div',{class:'cap'},'Не рекламирует'),tiles(ch.dni_words,'no')]:null),
+    ch.dni_words.length?h('div',{class:'rules'},h('div',{class:'cap'},'Не рекламирует'),tiles(ch.dni_words,'no')):null,
     terms&&h('div',{class:'terms'},terms),footer,ch.own?null:reportButton(ch));
 }
 function reportButton(ch){
@@ -199,14 +198,17 @@ const statusPill=(on,onText,offText)=>h('span',{class:'pill'+(on?' on':'')},on?o
 
 /* ---------- swipe deck (Tinder-style) ---------- */
 function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
+  items=[...items];
   const root=h('div',{class:'deck'}),stage=h('div',{class:'stage'}),bar=h('div',{class:'deck-actions'});
   let i=0,locked=false;
   const byDir=d=>actions.find(a=>a.dir===d&&!a.aux);
-  root.append(stage,bar,hint&&h('p',{class:'hint'},hint));
+  const parts=[stage,bar,hint&&h('p',{class:'hint'},hint)].filter(Boolean);
+  root.append(...parts);
   for(const a of actions)bar.append(h('button',{type:'button',class:'act '+(a.cls||''),'aria-label':a.label,onclick:()=>commit(a)},h('span',{class:'c'},raw(a.icon)),a.label));
   function paint(){
     stage.replaceChildren();
     if(i>=items.length){root.replaceChildren(emptyNode());return}
+    if(!stage.isConnected||stage.parentNode!==root)root.replaceChildren(...parts);
     if(items[i+1])stage.append(h('div',{class:'ghost'}));
     const card=render(items[i]);card.classList.add('front');
     card.append(h('div',{class:'stamp yes'},labels.right),h('div',{class:'stamp no'},labels.left));
@@ -257,6 +259,9 @@ function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
     card.addEventListener('click',ev=>{if(moved){ev.stopPropagation();ev.preventDefault();moved=false}},true);
   }
   root.keyHandler=ev=>{if(ev.key==='ArrowRight')commit(byDir('right'));if(ev.key==='ArrowLeft')commit(byDir('left'))};
+  // newly cleared candidates are appended behind the current card; an empty deck comes back to life
+  root.add=more=>{const idle=i>=items.length;items.push(...more);if(idle&&more.length)paint()};
+  root.left=()=>items.length-i;
   paint();return root;
 }
 document.addEventListener('keydown',ev=>{if(ev.target.matches?.('input,textarea'))return;content.querySelector('.deck')?.keyHandler?.(ev)});
@@ -288,6 +293,7 @@ async function render(){
   if(S.view)tg?.BackButton?.show();else tg?.BackButton?.hide();
   window.scrollTo(0,0);
   if(S.view?.name==='admin')return adminScreen(my);
+  if(S.view?.name==='ai')return aiScreen(my);
   if(S.view?.name==='history')return historyScreen(my);
   if(S.view?.name==='add')return content.append(addScreen());
   if(S.view?.name==='edit')return content.append(editScreen(S.channels.find(c=>c.id===S.view.id)));
@@ -310,16 +316,31 @@ async function searchScreen(my){
   if(!own.is_active)return content.append(empty('smug','Поиск на паузе','Канал выключен — включите его в настройках.',btn('Настройки канала','line',()=>openEdit(own.id))));
   const holder=h('div',{},h('div',{class:'skeleton'}));content.append(holder);
   content.append(h('div',{class:'after-deck'},btn('Пропущенные ранее','line block',()=>{S.view={name:'history'};render()})));
-  try{
-    const rows=await api(`/channels/${own.id}/candidates`);if(my!==S.epoch)return;
-    holder.replaceChildren(deck({
-      items:rows,render:c=>businessCard(c,{badge:own.tags.some(t=>c.tags.includes(t))?'общие теги':null,cls:'swipe'}),
-      labels:{right:'ВП!',left:'Мимо'},hint:'тяните карточку, чтобы выбрать',
-      actions:[{id:'dislike',dir:'left',label:'Мимо',icon:I.close,cls:'no'},{id:'ban',dir:'left',aux:true,label:'В ЧС',icon:I.ban,cls:'sm ban',confirm:'Добавить канал в постоянный ЧС?'},{id:'like',dir:'right',label:'Предложить',icon:I.heart,cls:'big'}],
-      empty:()=>empty('smug','Пока всё','Новые каналы и доступные повторные ВП появятся здесь.',btn('Обновить','line',()=>run(load))),
-      onPick:(c,action)=>enqueue(async()=>{await api(`/channels/${own.id}/swipe`,'POST',{target:c.id,action});if(action==='like')toast('Заявка отправлена')}),
-    }));
-  }catch(err){if(my===S.epoch){holder.replaceChildren();showError(err.message)}}
+  const seen=new Set(),status=h('div',{class:'checking',hidden:true});content.insertBefore(status,holder);
+  let pile=null,left=0;
+  const nothing=()=>left?empty('think','Нейронка читает посты','Кандидаты появятся по мере проверки на ваш DNI.'):
+    empty('smug','Пока всё','Новые каналы и доступные повторные ВП появятся здесь.',btn('Обновить','line',()=>run(load)));
+  const make=rows=>deck({
+    items:rows,render:c=>businessCard(c,{cls:'swipe'}),
+    labels:{right:'ВП!',left:'Мимо'},hint:'тяните карточку, чтобы выбрать',
+    actions:[{id:'dislike',dir:'left',label:'Мимо',icon:I.close,cls:'no'},{id:'ban',dir:'left',aux:true,label:'В ЧС',icon:I.ban,cls:'sm ban',confirm:'Добавить канал в постоянный ЧС?'},{id:'like',dir:'right',label:'Предложить',icon:I.heart,cls:'big'}],
+    empty:nothing,
+    onPick:(c,action)=>enqueue(async()=>{await api(`/channels/${own.id}/swipe`,'POST',{target:c.id,action});if(action==='like')toast('Заявка отправлена')}),
+  });
+  const pull=async(tries)=>{
+    try{
+      const res=await api(`/channels/${own.id}/candidates`);if(my!==S.epoch)return;
+      const fresh=res.items.filter(c=>!seen.has(c.id));fresh.forEach(c=>seen.add(c.id));
+      const was=left;left=res.checking;
+      status.hidden=!left;status.textContent=res.paused?`Лимит бесплатной нейронки исчерпан: ${left} каналов проверятся позже.`:`Проверяю ещё ${left} на ваш DNI — это может занять пару минут. Можно не ждать: результат сохранится.`;
+      if(!pile){pile=make(fresh);holder.replaceChildren(pile)}
+      else if(fresh.length)pile.add(fresh);
+      else if(was&&!left&&!pile.left())holder.replaceChildren(pile=make([]));
+      // tabs switched or screen re-rendered -> epoch changes and polling stops
+      if(left&&!res.paused&&tries<90)setTimeout(()=>{if(my===S.epoch)pull(tries+1)},5000);
+    }catch(err){if(my===S.epoch){status.hidden=true;if(!pile)holder.replaceChildren();showError(err.message)}}
+  };
+  await pull(0);
 }
 
 function policyQuestion(own){
@@ -547,10 +568,9 @@ function policyEditor(p){
 const policyField=p=>{const ed=policyEditor(p);const f=fieldBlock('Когда публиковать чужие посты у вас',ed,'Когда вашу заявку одобрят (или вы примете чужую), пост партнёра выйдет сразу или только в эти дни и часы. Время, выбранное вручную (отложить, слот автопилота), важнее.');f.value=ed.value;return f};
 
 function rulesFields(c){
-  const f={tags:input('text',c?.tags.join(', '),{required:true,placeholder:'геншин, арты, конфешен'}),
-    dni:input('text',c?.dni_words.join(', '),{placeholder:'казино, ставки'}),
+  const f={dni:input('text',c?.dni_words.join(', '),{placeholder:'казино, ставки, политика'}),
     min:input('number',c?.min_subs??0,{required:true,min:0,max:100000000,step:1,inputmode:'numeric'}),dur:durationPicker(c?.vp_duration_hours??24)};
-  const nodes=[fieldBlock('Теги',f.tags,'Через запятую. Общие теги поднимают канал выше в выдаче.'),fieldBlock('DNI — не рекламируем',f.dni,'Слова и фразы, которых не должно быть в названии и тегах партнёра.'),
+  const nodes=[fieldBlock('DNI — что не рекламируем',f.dni,'Своими словами, через запятую. Нейронка сравнивает пост партнёра по смыслу, а не только по словам. Чем понятнее напишете, тем точнее отбор.'),
     fieldBlock('Минимум подписчиков у партнёра',f.min),fieldBlock('Сколько живёт чужой пост у вас',f.dur)];
   f.policy=policyField(c?.policy);nodes.push(f.policy);
   return {f,nodes};
@@ -567,7 +587,7 @@ function addScreen(){
     fieldBlock('Ссылка на РТ-пост',link,'Канал и пост проверятся автоматически.'),...nodes,submit,
     btn('Назад','line block',()=>{S.view=null;render()}));
   form.onsubmit=ev=>{ev.preventDefault();submit.disabled=true;submit.textContent='Проверяю канал…';
-    run(async()=>{try{await api('/channels','POST',{post_link:link.value,tags:f.tags.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),policy:f.policy.value()});
+    run(async()=>{try{await api('/channels','POST',{post_link:link.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),policy:f.policy.value()});
       toast('Канал добавлен');S.view=null;S.tab='channels';await load()}finally{submit.disabled=false;submit.textContent='Проверить и добавить'}})};
   return h('div',{},heading('Новый канал','Всё делается здесь — в чат возвращаться не нужно.'),form);
 }
@@ -598,7 +618,7 @@ function editScreen(c){
     save,btn('Назад','line block',()=>{S.view=null;render()}),btn('Удалить канал из бота','danger block',()=>removeChannel(c)),
     h('div',{class:'cap preview-cap'},'Так визитку видят другие'),businessCard(c));
   form.onsubmit=ev=>{ev.preventDefault();save.disabled=true;save.textContent='Сохраняю…';
-    run(async()=>{try{replaceChannel(await api('/channels/'+c.id,'PUT',{tags:f.tags.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),interval:Number(interval.value),active:on,show_owner:shown,post_link:link.value,policy:f.policy.value()}));
+    run(async()=>{try{replaceChannel(await api('/channels/'+c.id,'PUT',{dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),interval:Number(interval.value),active:on,show_owner:shown,post_link:link.value,policy:f.policy.value()}));
       toast('Сохранено');S.view=null;await render()}finally{save.disabled=false;save.textContent='Сохранить'}})};
   return h('div',{},heading('Визитка канала',c.title),form);
 }
@@ -625,6 +645,40 @@ async function adminScreen(my){
     h('div',{class:'field'},h('label',{},'Забанить по Telegram ID'),h('div',{class:'row'},idBox,btn('Забанить','danger',()=>{const id=Number(idBox.value);if(!id)return;act(()=>api('/admin/ban','POST',{user_id:id,banned:true}),'Забанен')}))),
     ov.banned.length?h('div',{},h('div',{class:'cap'},'В бане'),ov.banned.map(u=>h('div',{class:'ob-row'},h('div',{},h('b',{},who(u)),h('small',{},'id '+u.id)),btn('Разбанить','line sm',()=>act(()=>api('/admin/ban','POST',{user_id:u.id,banned:false}),'Разбанен'))))):null,
     h('div',{class:'cap'},'Визитки по владельцам'),owners.length?owners:h('p',{class:'muted'},'Пока ни одной визитки.')));
+  holder.before(btn('Нейронка: обучение и отклонённое','line block ai-open',()=>{S.view={name:'ai'};render()}));
+}
+
+const aiChat=[];   // the conversation lives while the app is open; lasting knowledge goes into the memo
+async function aiScreen(my){
+  content.append(heading('Нейронка','Объясните модели местные нюансы. Она помнит только то, что сохранено в памятку.'));
+  const holder=h('div',{},h('div',{class:'skeleton',style:'height:200px'}));content.append(holder);
+  let st;try{st=await api('/admin/ai')}catch(err){holder.remove();return showError(err.message)}
+  if(my!==S.epoch)return;
+  if(!st.enabled)return holder.replaceChildren(empty('think','Нейронка не подключена','Добавьте переменную OPENROUTER_API_KEY в настройках сервера и перезапустите его.'));
+  const act=(fn,msg)=>run(async()=>{await fn();toast(msg);await render()});
+  const keep=text=>act(()=>api('/admin/ai/notes','POST',{text}),'Сохранено в памятку, отклонённое перепроверяется');
+  const log=h('div',{class:'chat'});
+  const paint=()=>log.replaceChildren(...aiChat.map(m=>h('div',{class:'msg '+m.role},h('p',{},m.content),
+    m.note?h('div',{class:'suggest'},h('small',{},'Предлагает запомнить:'),h('p',{},m.note),btn('В памятку','lime sm',()=>keep(m.note))):null,
+    m.role==='user'?h('button',{type:'button',class:'link plain',onclick:()=>keep(m.content)},'запомнить как правило'):null)));
+  paint();
+  const box=h('textarea',{rows:3,placeholder:'Например: «коктейль» у нас — это название фандома, а не алкоголь',maxlength:2000});
+  const send=h('button',{type:'submit',class:'btn lime block'},'Отправить');
+  const form=h('form',{},box,send);
+  form.onsubmit=async ev=>{
+    ev.preventDefault();const text=box.value.trim();if(!text||send.disabled)return;
+    aiChat.push({role:'user',content:text});box.value='';paint();send.disabled=true;send.textContent='Модель думает…';showError('');
+    try{const res=await api('/admin/ai/chat','POST',{messages:aiChat.map(({role,content})=>({role,content}))});aiChat.push({role:'assistant',content:res.reply,note:res.note});paint()}
+    catch(err){aiChat.pop();box.value=text;paint();showError(err.message)}
+    finally{send.disabled=false;send.textContent='Отправить'}
+  };
+  const row=(title,sub,action)=>h('div',{class:'ob-row'},h('div',{},h('b',{},title),h('small',{},sub)),action);
+  holder.replaceChildren(h('div',{class:'stack'},
+    h('p',{class:'muted small'},[st.model?'Последней отвечала: '+st.model:'Ещё не отвечала',st.paused?'лимит запросов исчерпан':null,st.error?'последняя ошибка: '+st.error:null].filter(Boolean).join(' · ')),
+    log,form,
+    h('div',{},h('div',{class:'cap'},'Памятка'),st.notes.length?st.notes.map(n=>row(n.text,'',btn('Забыть','danger sm',()=>act(()=>api('/admin/ai/notes/'+n.id,'DELETE'),'Правило удалено')))):h('p',{class:'muted small'},'Пока пусто.')),
+    h('div',{},h('div',{class:'cap'},'Отсеяно по DNI'),st.dni.length?st.dni.map(x=>row(`${x.post} → ${x.channel}`,`${x.reason||'попадает под DNI'} · DNI: ${x.dni.join(', ')}`,
+      btn('Разрешить','line sm',()=>act(()=>api('/admin/ai/allow','POST',{key:x.key}),'Пара разрешена')))):h('p',{class:'muted small'},'Никого.'))));
 }
 
 /* ---------- boot ---------- */

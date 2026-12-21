@@ -29,7 +29,7 @@ def fake_bot(photo=True):
 class Api(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
-        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports RESTART IDENTITY CASCADE')
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports,ai_verdicts,ai_notes RESTART IDENTITY CASCADE')
         self.bot=fake_bot()
         app=web.Application(middlewares=[api_auth])
         app.update(bg=set(),autopilot=NS(tick=AsyncMock()),config=Config(TOKEN,'x','https://x.example','s'*20,'forward',1,frozenset({42})),db=self.db,bot=self.bot,bot_username='vpbot')
@@ -56,13 +56,13 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chs[0]['rt_text'],'Привет, это РТ-пост');self.assertTrue(chs[0]['photo'])
         a,b=chs[0]['id'],chs[1]['id']
         # normal mode: both channels belong to one owner -> no candidates, swipe refused
-        self.assertEqual((await self.call(42,'GET',f'/channels/{a}/candidates'))[1],[])
+        self.assertEqual((await self.call(42,'GET',f'/channels/{a}/candidates'))[1]['items'],[])
         self.assertEqual((await self.call(42,'POST',f'/channels/{a}/swipe',{'target':b,'action':'like'}))[0],409)
         # admin mode on
         st,me=await self.call(42,'GET','/me');self.assertEqual((me['admin_available'],me['admin_mode'],me['bot']),(True,False,'vpbot'))
         self.assertEqual((await self.call(42,'POST','/admin_mode',{'enabled':True}))[0],200)
         st,cands=await self.call(42,'GET',f'/channels/{a}/candidates')
-        self.assertEqual([c['id'] for c in cands],[b]);self.assertTrue(cands[0]['own'])
+        cands=cands['items'];self.assertEqual([c['id'] for c in cands],[b]);self.assertTrue(cands[0]['own'])
         self.assertEqual((await self.call(42,'POST',f'/channels/{a}/swipe',{'target':b,'action':'like'}))[0],200)
         # notification carries the RT link as a button and text
         args,kw=self.bot.send_message.await_args
@@ -155,11 +155,11 @@ class Api(unittest.IsolatedAsyncioTestCase):
         await self.call(7,'POST','/channels',{**self.rules,'post_link':'https://t.me/beta/6'})
         a=(await self.call(42,'GET','/channels'))[1][0]['id'];b=(await self.call(7,'GET','/channels'))[1][0]['id']
         await self.call(42,'POST','/admin_mode',{'enabled':False})
-        st,c=await self.call(42,'GET',f'/channels/{a}/candidates');self.assertEqual([x['id'] for x in c],[b])
+        st,c=await self.call(42,'GET',f'/channels/{a}/candidates');c=c['items'];self.assertEqual([x['id'] for x in c],[b])
         self.assertIsNone(c[0]['admin'])                                    # hidden by default
         await self.call(7,'PUT',f'/channels/{b}',{**self.rules,'interval':15,'active':True,'show_owner':True})
         st,c=await self.call(42,'GET',f'/channels/{a}/candidates')
-        self.assertTrue(c[0]['show_owner'])
+        self.assertTrue(c['items'][0]['show_owner'])
 
     async def test_report_reaches_admin(self):
         cid=(await self.call(7,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'}))[1]['id']
@@ -176,3 +176,12 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.call(7,'GET','/me'))[1]['notify_edits'])
         await self.call(7,'POST','/prefs',{'notify_edits':False})
         self.assertFalse((await self.call(7,'GET','/me'))[1]['notify_edits'])
+
+    async def test_ai_admin_window(self):
+        self.assertEqual((await self.call(7,'GET','/admin/ai'))[0],409)
+        st,res=await self.call(42,'GET','/admin/ai');self.assertEqual((st,res['enabled']),(200,False))
+        self.assertEqual((await self.call(42,'POST','/admin/ai/chat',{'messages':[{'role':'user','content':'привет'}]}))[0],409)
+        self.assertEqual((await self.call(42,'POST','/admin/ai/notes',{'text':'  правило  '}))[0],200)
+        st,res=await self.call(42,'GET','/admin/ai');self.assertEqual([n['text'] for n in res['notes']],['правило'])
+        await self.call(42,'DELETE',f"/admin/ai/notes/{res['notes'][0]['id']}")
+        self.assertEqual((await self.call(42,'GET','/admin/ai'))[1]['notes'],[])

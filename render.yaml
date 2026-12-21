@@ -21,3 +21,5 @@ services:
         value: forward
       - key: ADMIN_IDS
         sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false

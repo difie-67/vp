@@ -110,7 +110,7 @@ class Database:
             a=await self.owned(user,cid,c)
             rows=await c.fetch('''SELECT * FROM channels WHERE is_active AND deleted_at IS NULL AND id<>$4 AND ($5 OR owner_id<>$1)
                 AND subs_count >= $2 AND min_subs <= $3 ORDER BY id''',user,a['min_subs'],a['subs_count'],cid,admin)
-            rows=sorted(rows,key=lambda b:(-len(set(a['tags']) & set(b['tags'])),b['id']))
+            rows=sorted(rows,key=lambda b:(abs(b['subs_count']-a['subs_count']),b['id']))   # closest audience first
             result=[]
             for b in rows:
                 if await self.eligible(c,a,b,admin=admin):
@@ -268,6 +268,15 @@ class Database:
         if not ids: return {}
         return {u['user_id']:u for u in await self.pool.fetch('SELECT * FROM users WHERE user_id=ANY($1)',ids)}
 
+    async def close_deals(self,c,cid,why):
+        """Cancel everything not yet published for a channel."""
+        await c.execute("UPDATE vp_deals SET status='cancelled',decided_at=now() WHERE status='pending' AND (channel_a_id=$1 OR channel_b_id=$1)",cid)
+        await c.execute("""UPDATE post_queue SET status='failed',error=$2 WHERE status='waiting_publish'
+            AND deal_id IN (SELECT id FROM vp_deals WHERE channel_a_id=$1 OR channel_b_id=$1)""",cid,why)
+        await c.execute("""UPDATE vp_deals d SET status='cancelled',completed_at=now() WHERE status='approved'
+            AND (channel_a_id=$1 OR channel_b_id=$1) AND NOT EXISTS (SELECT 1 FROM post_queue q WHERE q.deal_id=d.id
+            AND q.status IN ('waiting_publish','publishing','published'))""",cid)
+
     async def remove_channel(self,cid):
         """Unlink a channel: out of search, requests and autopilot closed. Posts already live elsewhere still get
         deleted on schedule. -> latest time a post of a partner is still due to be removed from this channel."""
@@ -275,12 +284,7 @@ class Database:
             await c.execute('SELECT pg_advisory_xact_lock(81002)')
             await c.execute("UPDATE channels SET deleted_at=now(),is_active=false WHERE id=$1",cid)
             await c.execute("UPDATE autopilot SET enabled=false,next_run=NULL WHERE channel_id=$1",cid)
-            await c.execute("UPDATE vp_deals SET status='cancelled',decided_at=now() WHERE status='pending' AND (channel_a_id=$1 OR channel_b_id=$1)",cid)
-            await c.execute("""UPDATE post_queue SET status='failed',error='Channel removed' WHERE status='waiting_publish'
-                AND deal_id IN (SELECT id FROM vp_deals WHERE channel_a_id=$1 OR channel_b_id=$1)""",cid)
-            await c.execute("""UPDATE vp_deals d SET status='cancelled',completed_at=now() WHERE status='approved'
-                AND (channel_a_id=$1 OR channel_b_id=$1) AND NOT EXISTS (SELECT 1 FROM post_queue q WHERE q.deal_id=d.id
-                AND q.status IN ('waiting_publish','publishing','published'))""",cid)
+            await self.close_deals(c,cid,'Channel removed')
             return await c.fetchval("SELECT max(scheduled_delete_at) FROM post_queue WHERE target_channel_id=$1 AND status='published'",cid)
 
     async def ban(self,admin,user,banned):
@@ -355,3 +359,37 @@ class Database:
             await c.execute("UPDATE post_queue SET status='failed',error='Cancelled by owner' WHERE deal_id=$1 AND status='waiting_publish'",did)
             await c.execute("UPDATE vp_deals SET status='cancelled',completed_at=now() WHERE id=$1",did)
             return d
+
+    # ---------- AI moderation ----------
+    async def verdicts(self,keys):
+        if not keys: return {}
+        return {r['key']:r['allowed'] for r in await self.pool.fetch('SELECT key,allowed FROM ai_verdicts WHERE key=ANY($1)',keys)}
+
+    async def save_verdict(self,key,allowed,reason,model,post_channel,dni_channel):
+        await self.pool.execute('''INSERT INTO ai_verdicts(key,allowed,reason,model,post_channel_id,dni_channel_id)
+            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(key) DO NOTHING''',key,allowed,reason,model,post_channel,dni_channel)
+
+    async def allow_verdict(self,key):
+        await self.pool.execute("UPDATE ai_verdicts SET allowed=true,model='admin' WHERE key=$1",key)
+
+    async def rejections(self):
+        dni=await self.pool.fetch('''SELECT v.key,v.reason,v.model,p.title AS post_title,d.title AS dni_title,d.dni_words
+            FROM ai_verdicts v JOIN channels p ON p.id=v.post_channel_id JOIN channels d ON d.id=v.dni_channel_id
+            WHERE NOT v.allowed AND p.deleted_at IS NULL AND d.deleted_at IS NULL ORDER BY v.created_at DESC LIMIT 30''')
+        return dni
+
+    async def ai_notes(self):
+        return await self.pool.fetch('SELECT id,text FROM ai_notes ORDER BY id')
+
+    async def add_note(self,text):
+        if await self.pool.fetchval('SELECT count(*) FROM ai_notes')>=40:
+            raise DomainError('В памятке уже 40 правил — удалите лишние.')
+        await self.pool.execute('INSERT INTO ai_notes(text) VALUES($1)',text)
+        await self.recheck_rejected()
+
+    async def delete_note(self,note_id):
+        await self.pool.execute('DELETE FROM ai_notes WHERE id=$1',note_id)
+
+    async def recheck_rejected(self):
+        """A new rule may clear what was rejected before: those get a second look, approvals are kept."""
+        await self.pool.execute("DELETE FROM ai_verdicts WHERE NOT allowed")

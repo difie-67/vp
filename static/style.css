@@ -327,3 +327,17 @@ nav button.on{box-shadow:0 2px 0 #000;outline:2px solid #000}
 .empty .mascot.happy{width:140px}
 .bc-head .mascot{width:92px;margin:2px 0 0;flex:none}
 .report{display:block;margin:14px auto 0;font-family:var(--mono);font-size:11px;font-weight:500;color:var(--muted);text-decoration:underline;text-underline-offset:3px;padding:6px 10px}
+
+/* AI: candidates still being checked, admin chat */
+.checking{font-family:var(--mono);font-size:11.5px;color:var(--muted);text-align:center;margin:0 0 14px}
+.ai-open{margin-bottom:16px}
+textarea{resize:vertical;line-height:1.4}
+.chat{display:grid;gap:12px}
+.chat:empty{display:none}
+.msg{font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.user{justify-self:end;max-width:85%;text-align:right}
+.msg.user>p{color:var(--cream);font-weight:600}
+.msg.assistant{max-width:92%;border-left:2px solid var(--lime);padding-left:11px}
+.suggest{display:grid;gap:6px;justify-items:start;margin-top:10px}
+.suggest small{font-family:var(--mono);font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.suggest p{color:var(--cream)}

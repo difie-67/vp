@@ -12,6 +12,8 @@ class Config:
     post_mode: str
     port: int
     admin_ids: frozenset = frozenset()
+    openrouter_key: str = ''
+    ai_model: str = 'auto'
 
     @classmethod
     def load(cls):
@@ -32,4 +34,5 @@ class Config:
             admins = frozenset(int(x) for x in re.split(r'[,\s]+', os.getenv('ADMIN_IDS', '').strip()) if x)
         except ValueError:
             raise RuntimeError('ADMIN_IDS must be a comma-separated list of Telegram user ids')
-        return cls(required('BOT_TOKEN'), required('DATABASE_URL'), url, secret, mode, int(os.getenv('PORT','10000')), admins)
+        return cls(required('BOT_TOKEN'), required('DATABASE_URL'), url, secret, mode, int(os.getenv('PORT','10000')), admins,
+                   os.getenv('OPENROUTER_API_KEY','').strip(), os.getenv('AI_MODEL','').strip() or 'auto')

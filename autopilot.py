@@ -27,8 +27,8 @@ def slot_text(slot,tz):
     return f"{DAYS[l.weekday()]}, {l:%d.%m} в {l:%H:%M}"
 
 class Autopilot:
-    def __init__(self,db,bot,app_url=None,admin_ids=frozenset()):
-        self.db,self.bot,self.app_url,self.admin_ids=db,bot,app_url,admin_ids
+    def __init__(self,db,bot,app_url=None,admin_ids=frozenset(),moderator=None):
+        self.db,self.bot,self.app_url,self.admin_ids,self.moderator=db,bot,app_url,admin_ids,moderator
         self.lock=asyncio.Lock()
 
     async def tick(self,channel_id=None):
@@ -59,7 +59,13 @@ class Autopilot:
         owner=ap['owner_id']
         admin=owner in self.admin_ids and await db.admin_mode(owner)
         note=f"Заявка автопилота: если примете, посты выйдут по расписанию — {slot_text(slot,ap['tz'])} ({ap['tz']})." if slot else None
-        for b in (await db.candidates(owner,cid,admin))[:need]:
+        try:
+            found=await db.candidates(owner,cid,admin)
+        except DomainError:
+            return
+        if self.moderator and found:                # only candidates the AI has already cleared
+            found,_=await self.moderator.filter(await db.owned(owner,cid),found)
+        for b in found[:need]:
             try:
                 result=await db.swipe(owner,cid,b['id'],'like',admin,auto=True)
             except DomainError:
