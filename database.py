@@ -297,7 +297,8 @@ class Database:
         """Everything registered, with who registered it (admin only)."""
         channels=await self.pool.fetch('''SELECT c.*,u.username AS o_username,u.first_name AS o_first,u.last_name AS o_last,
               coalesce(a.enabled,false) AS auto_enabled,
-              (SELECT count(*) FROM vp_deals d WHERE d.channel_a_id=c.id OR d.channel_b_id=c.id) AS deals_total
+              (SELECT count(*) FROM vp_deals d WHERE d.channel_a_id=c.id OR d.channel_b_id=c.id) AS deals_total,
+              (SELECT count(*) FROM reports r WHERE r.channel_id=c.id) AS reports_total
             FROM channels c LEFT JOIN users u ON u.user_id=c.owner_id LEFT JOIN autopilot a ON a.channel_id=c.id
             WHERE c.deleted_at IS NULL ORDER BY c.owner_id,c.id''')
         stats=await self.pool.fetchrow('''SELECT (SELECT count(*) FROM users) AS users,
@@ -308,3 +309,49 @@ class Database:
         banned=await self.pool.fetch('''SELECT b.user_id,u.username,u.first_name,u.last_name FROM banned_users b
             LEFT JOIN users u ON u.user_id=b.user_id ORDER BY b.banned_at DESC''')
         return channels,stats,banned
+
+    # ---------- reports ----------
+    async def add_report(self,cid,reporter):
+        """-> (new?, reports on this channel, reports by this person). One report per person and channel."""
+        if await self.pool.fetchval("SELECT count(*) FROM reports WHERE reporter_id=$1 AND created_at>now()-interval '1 day'",reporter)>=20:
+            raise DomainError('Слишком много жалоб за сутки.')
+        new=await self.pool.fetchval('INSERT INTO reports(channel_id,reporter_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING id',cid,reporter) is not None
+        on=await self.pool.fetchval('SELECT count(*) FROM reports WHERE channel_id=$1',cid)
+        by=await self.pool.fetchval('SELECT count(*) FROM reports WHERE reporter_id=$1',reporter)
+        return new,on,by
+
+    async def profile(self,user):
+        return await self.pool.fetchrow('SELECT * FROM users WHERE user_id=$1',user)
+
+    # ---------- edited RT posts ----------
+    async def notify_edits(self,user):
+        v=await self.pool.fetchval('SELECT notify_edits FROM user_prefs WHERE user_id=$1',user)
+        return True if v is None else v
+
+    async def set_notify_edits(self,user,on):
+        await self.pool.execute('''INSERT INTO user_prefs(user_id,notify_edits) VALUES($1,$2)
+            ON CONFLICT(user_id) DO UPDATE SET notify_edits=EXCLUDED.notify_edits''',user,on)
+
+    async def edit_audience(self,cid):
+        """Open deals of a channel whose RT post just changed: who should hear about it."""
+        return await self.pool.fetch('''SELECT d.id AS deal_id,d.status,p.id AS partner_id,p.title AS partner_title,p.owner_id,
+              d.channel_b_id=p.id AS acceptor,
+              NOT EXISTS(SELECT 1 FROM post_queue q WHERE q.deal_id=d.id AND q.status IN ('publishing','published')) AS cancellable
+            FROM vp_deals d JOIN channels p ON p.id=CASE WHEN d.channel_a_id=$1 THEN d.channel_b_id ELSE d.channel_a_id END
+            WHERE (d.channel_a_id=$1 OR d.channel_b_id=$1) AND d.status IN ('pending','approved') AND p.deleted_at IS NULL''',cid)
+
+    async def cancel_deal(self,user,did):
+        """Either side may cancel an accepted deal until its first post has gone out."""
+        async with self.pool.acquire() as c,c.transaction():
+            await c.execute('SELECT pg_advisory_xact_lock(81002)')
+            d=await c.fetchrow('SELECT * FROM vp_deals WHERE id=$1 FOR UPDATE',did)
+            if not d or d['status']!='approved':
+                raise DomainError('ВП уже завершён или отменён.')
+            mine=await c.fetchval('SELECT count(*) FROM channels WHERE id IN ($2,$3) AND owner_id=$1',user,d['channel_a_id'],d['channel_b_id'])
+            if not mine:
+                raise DomainError('Это не ваш ВП.')
+            if await c.fetchval("SELECT EXISTS(SELECT 1 FROM post_queue WHERE deal_id=$1 AND status IN ('publishing','published'))",did):
+                raise DomainError('Публикация уже началась — отменить нельзя.')
+            await c.execute("UPDATE post_queue SET status='failed',error='Cancelled by owner' WHERE deal_id=$1 AND status='waiting_publish'",did)
+            await c.execute("UPDATE vp_deals SET status='cancelled',completed_at=now() WHERE id=$1",did)
+            return d

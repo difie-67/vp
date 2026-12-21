@@ -108,7 +108,6 @@ svg{display:block}
 .bc-badges:empty{display:none}
 .bc-head h2{font-size:25px;line-height:1.05;font-weight:700;letter-spacing:-.035em;color:var(--cream);overflow-wrap:anywhere}
 .handle{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:5px}
-.bc-head .mascot{flex:none;width:58px;margin:-6px -4px -14px 0;transform:rotate(7deg)}
 .facts{display:flex;flex-wrap:wrap;gap:4px 14px;margin:12px 0 14px;font-size:12.5px;color:var(--muted)}
 .facts b{color:var(--cream);font-weight:600}
 .post{border-radius:18px;background:rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.06);padding:12px 13px 14px}
@@ -142,14 +141,15 @@ svg{display:block}
 .deck{touch-action:pan-y}
 .stage{position:relative;padding-bottom:8px}
 .stage .ghost{position:absolute;inset:16px 14px 0;border-radius:24px;background:rgba(255,255,255,.04);border:1px solid var(--line);transform:translateY(9px) scale(.97);z-index:0}
-.stage .front{position:relative;z-index:1;touch-action:none;user-select:none;-webkit-user-select:none;will-change:transform;
+.stage .front{position:relative;z-index:1;touch-action:pan-y;user-select:none;-webkit-user-select:none;will-change:transform;
   border-color:rgba(255,255,255,.16);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),inset 0 -1px 0 rgba(0,0,0,.25),0 18px 40px rgba(0,0,0,.4)}
 .stage .front.fly{transition:transform .26s cubic-bezier(.3,.7,.4,1),opacity .26s}
 .stage .front.back{transition:transform .3s cubic-bezier(.3,1.6,.5,1)}
 .stamp{position:absolute;top:18px;z-index:3;font-family:var(--mono);font-weight:700;font-size:24px;letter-spacing:.04em;text-transform:uppercase;padding:4px 13px;border:3px solid;border-radius:12px;opacity:0;pointer-events:none;background:rgba(20,22,17,.85)}
 .stamp.yes{left:14px;color:var(--lime);transform:rotate(-11deg)}
 .stamp.no{right:14px;color:var(--red);transform:rotate(10deg)}
-.deck-actions{display:flex;justify-content:center;align-items:flex-end;gap:16px;margin-top:22px}
+.deck-actions{display:flex;justify-content:center;align-items:flex-end;gap:16px;margin-top:14px;padding:14px 0 8px;position:sticky;bottom:calc(88px + env(safe-area-inset-bottom));z-index:6;background:linear-gradient(to top,rgba(27,29,24,.98) 62%,rgba(27,29,24,0));pointer-events:none}
+.deck-actions .act{pointer-events:auto}
 .act{display:grid;justify-items:center;gap:7px;font-family:var(--mono);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
 .act span.c{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--line-2);background:rgba(255,255,255,.06);box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 4px 0 rgba(0,0,0,.35);transition:transform .08s,box-shadow .08s}
 .act:active span.c{transform:translateY(3px);box-shadow:0 1px 0 rgba(0,0,0,.35)}
@@ -158,7 +158,7 @@ svg{display:block}
 .act.big svg{fill:var(--ink);width:30px;height:30px}
 .act.sm span.c{width:46px;height:46px}.act.sm svg{width:20px;height:20px}
 .act.no svg{fill:var(--red)}
-.hint{text-align:center;font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:16px}
+.hint{position:relative;text-align:center;font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:16px}
 .after-deck{margin-top:24px}
 
 /* autopilot */
@@ -212,7 +212,6 @@ input:focus,textarea:focus{border-color:var(--lime);background:rgba(0,0,0,.3)}
 
 /* empty */
 .empty{display:grid;justify-items:center;text-align:center;gap:10px;padding:32px 18px 26px}
-.empty .mascot{width:96px;margin-bottom:4px}
 .empty h2{font-size:22px;letter-spacing:-.035em;color:var(--cream)}
 .empty p{color:var(--muted);font-size:14px;max-width:30ch;margin-bottom:8px}
 .skeleton{height:430px;border-radius:24px;background:linear-gradient(100deg,rgba(255,255,255,.03) 30%,rgba(255,255,255,.07) 50%,rgba(255,255,255,.03) 70%);background-size:300% 100%;animation:sk 1.4s infinite linear;border:1px solid var(--line)}
@@ -309,8 +308,6 @@ nav button.on{box-shadow:0 2px 0 #000;outline:2px solid #000}
 
 /* mascot sprites */
 .mascot{display:block;height:auto;-webkit-user-drag:none;user-select:none}
-.empty .mascot{width:104px}
-.bc-head .mascot{width:62px;margin:-8px -2px -10px 0}
 .stat-note{color:var(--muted)}
 
 /* admin panel */
@@ -323,3 +320,10 @@ nav button.on{box-shadow:0 2px 0 #000;outline:2px solid #000}
 .ob-head small,.ob-row small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
 .ob-row{padding:10px 0 10px 12px;border-left:2px solid var(--line-2);margin-top:8px}
 .ob-act{display:flex;gap:10px;align-items:center;flex:none}
+
+/* kaomoji sprites */
+.mascot{display:block;height:auto;-webkit-user-drag:none;user-select:none}
+.empty .mascot{width:190px;margin-bottom:6px}
+.empty .mascot.happy{width:140px}
+.bc-head .mascot{width:92px;margin:2px 0 0;flex:none}
+.report{display:block;margin:14px auto 0;font-family:var(--mono);font-size:11px;font-weight:500;color:var(--muted);text-decoration:underline;text-underline-offset:3px;padding:6px 10px}

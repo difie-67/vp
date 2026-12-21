@@ -14,7 +14,7 @@ from datetime import datetime,timedelta,timezone,time as dtime
 from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 from autopilot import next_slot
 from schedule import when_text
-from telegram_service import notify,send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
+from telegram_service import send_report,notify,send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
 from aiogram.exceptions import TelegramAPIError,TelegramBadRequest
 
 log=logging.getLogger(__name__)
@@ -104,7 +104,23 @@ async def api_auth(req,handler):
 async def me(r):
     cfg=r.app['config']
     return response({'id':r['user'],'bot':r.app.get('bot_username'),'admin_available':r['user'] in cfg.admin_ids,
-                     'admin_mode':await admin_flag(r)})
+                     'admin_mode':await admin_flag(r),'notify_edits':await r.app['db'].notify_edits(r['user'])})
+
+async def prefs(r):
+    d=await r.json()
+    if type(d['notify_edits']) is not bool: raise ValueError()
+    await r.app['db'].set_notify_edits(r['user'],d['notify_edits'])
+    return response({'notify_edits':d['notify_edits']})
+
+async def report(r):
+    db=r.app['db']
+    ch=await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1 AND deleted_at IS NULL',int(r.match_info['cid']))
+    if not ch: raise DomainError('Визитка не найдена.')
+    if ch['owner_id']==r['user']: raise DomainError('Это ваш канал.')
+    new,on,by=await db.add_report(ch['id'],r['user'])
+    if new:
+        await send_report(r.app['bot'],db,r.app['config'].admin_ids,ch,r['user'],on,by)
+    return response({'ok':True,'duplicate':not new})
 
 async def admin_mode(r):
     if r['user'] not in r.app['config'].admin_ids:
@@ -317,7 +333,7 @@ async def admin_overview(r):
     for c in channels:
         d=public(c,r['user'])
         d.update(owner=person({'first_name':c['o_first'],'last_name':c['o_last'],'username':c['o_username']},c['owner_id']),
-                 deals=c['deals_total'],rt_text=(c['promo_text'] or '')[:160],rt_entities=[])
+                 deals=c['deals_total'],reports=c['reports_total'],rt_text=(c['promo_text'] or '')[:160],rt_entities=[])
         rows.append(d)
     return response({'stats':dict(stats),'channels':rows,'banned':[person(b,b['user_id']) for b in banned]})
 
@@ -344,6 +360,8 @@ def routes(app):
     app.router.add_static('/static/',STATIC)
     app.router.add_get('/api/me',me)
     app.router.add_post('/api/admin_mode',admin_mode)
+    app.router.add_post('/api/prefs',prefs)
+    app.router.add_post('/api/channels/{cid}/report',report)
     app.router.add_get('/api/channels',channels)
     app.router.add_post('/api/channels',create_channel)
     app.router.add_get('/api/channels/{cid}/candidates',candidates)

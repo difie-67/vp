@@ -18,7 +18,8 @@ const $=s=>document.querySelector(s);
 const content=$('#content'),errorBox=$('#error');
 
 /* ---------- art: mascot, icons ---------- */
-const mascot=(mood='smug')=>h('img',{class:'mascot',src:`/static/mascot/${mood}.webp`,alt:'',draggable:'false'});
+const SPRITE={smug:'shrug',think:'wave',cheer:'happy'};   // kaomoji: ¯\_(ツ)_/¯  (^‿^)ノ  {^▽^}
+const mascot=(mood='smug')=>h('img',{class:'mascot '+(SPRITE[mood]||mood),src:`/static/mascot/${SPRITE[mood]||mood}.webp`,alt:'',draggable:'false'});
 const PIXEL_ARROW='<svg class="px" viewBox="0 0 16 12" aria-hidden="true"><path d="M0 5h12V3h2v2h-2V3h-2V1h2v2h2v2h2v2h-2v2h-2v2h-2V9h2V7h-2v2H0z" fill="currentColor"/></svg>';
 
 /* pixel icons: drawn on a grid, so they stay crisp at any size */
@@ -176,11 +177,16 @@ function businessCard(ch,{badge,status,terms,cls='',footer}={}){
       h('div',{class:'bc-id'},
         h('div',{class:'bc-badges'},status,badge&&h('span',{class:'badge'},badge),ch.own&&h('span',{class:'badge test'},'ваш · тест')),
         h('h2',{},ch.title),ch.username&&h('div',{class:'handle'},'@'+ch.username),ownerLine(ch)),
-      ch.photo?null:mascot('smug')),
+      ch.photo?null:mascot('cheer')),
     factsLine(ch),post(ch),
     h('div',{class:'rules'},h('div',{class:'cap'},'Тематика'),tiles(ch.tags),
       ch.dni_words.length?[h('div',{class:'cap'},'Не рекламирует'),tiles(ch.dni_words,'no')]:null),
-    terms&&h('div',{class:'terms'},terms),footer);
+    terms&&h('div',{class:'terms'},terms),footer,ch.own?null:reportButton(ch));
+}
+function reportButton(ch){
+  return h('button',{type:'button',class:'report',onclick:async ev=>{ev.stopPropagation();
+    if(!await confirmAsk(`Пожаловаться на «${ch.title}»? Администраторы получат жалобу вместе с вашим именем.`))return;
+    try{const r=await api(`/channels/${ch.id}/report`,'POST',{});toast(r.duplicate?'Вы уже жаловались на эту визитку':'Жалоба отправлена администраторам')}catch(err){showError(err.message)}}},'пожаловаться');
 }
 function ownerLine(ch){
   const a=ch.admin;if(!a)return null;
@@ -194,7 +200,7 @@ const statusPill=(on,onText,offText)=>h('span',{class:'pill'+(on?' on':'')},on?o
 /* ---------- swipe deck (Tinder-style) ---------- */
 function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
   const root=h('div',{class:'deck'}),stage=h('div',{class:'stage'}),bar=h('div',{class:'deck-actions'});
-  let i=0,locked=false,inertia=0;
+  let i=0,locked=false;
   const byDir=d=>actions.find(a=>a.dir===d&&!a.aux);
   root.append(stage,bar,hint&&h('p',{class:'hint'},hint));
   for(const a of actions)bar.append(h('button',{type:'button',class:'act '+(a.cls||''),'aria-label':a.label,onclick:()=>commit(a)},h('span',{class:'c'},raw(a.icon)),a.label));
@@ -217,35 +223,37 @@ function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
     card.style.transform=`translate(${out*130}vw,40px) rotate(${out*22}deg)`;card.style.opacity='0';
     setTimeout(()=>{i++;locked=false;paint();window.scrollTo({top:Math.min(scrollY,stage.offsetTop-80)});onPick(item,action.id,items.length-i,extra)},230);
   }
+  // Vertical moves belong to the browser (touch-action: pan-y), so long cards scroll natively with inertia.
+  // We only see horizontal drags; if the browser takes the touch for scrolling it sends pointercancel.
   function gesture(card){
-    let sx=0,sy=0,dx=0,mode=null,t0=0,lastY=0,lastT=0,vy=0,down=false,moved=false;
+    let sx=0,sy=0,dx=0,mode=null,t0=0,down=false,moved=false;
     const yes=card.querySelector('.stamp.yes'),no=card.querySelector('.stamp.no');
     const need=()=>Math.max(150,card.offsetWidth*.45);   // deliberate pull: ~45% of the card width
+    const rest=()=>{card.classList.add('back');card.style.transform='';yes.style.opacity=no.style.opacity=0};
     card.addEventListener('pointerdown',ev=>{
-      if(locked)return;cancelAnimationFrame(inertia);
-      down=true;mode=null;moved=false;sx=ev.clientX;sy=lastY=ev.clientY;dx=0;t0=lastT=Date.now();vy=0;card.classList.remove('back','fly');
+      if(locked)return;
+      down=true;mode=null;moved=false;sx=ev.clientX;sy=ev.clientY;dx=0;t0=Date.now();card.classList.remove('back','fly');
     });
     card.addEventListener('pointermove',ev=>{
       if(!down)return;const x=ev.clientX-sx,y=ev.clientY-sy;
-      if(!mode){ // lock the axis once, so a diagonal finger never both drags and scrolls
+      if(!mode){
         if(Math.hypot(x,y)<10)return;
-        mode=Math.abs(x)>Math.abs(y)*1.3?'h':'v';moved=true;
-        if(mode==='h')card.setPointerCapture?.(ev.pointerId);
+        if(Math.abs(y)>Math.abs(x)){down=false;return}   // vertical: leave it to scrolling
+        mode='h';moved=true;card.setPointerCapture?.(ev.pointerId);
       }
-      if(mode==='v'){const now=Date.now();window.scrollBy(0,lastY-ev.clientY);vy=(lastY-ev.clientY)/Math.max(1,now-lastT);lastY=ev.clientY;lastT=now;return}
-      dx=x;card.style.transform=`translate(${dx*.85}px,${y*.1}px) rotate(${dx/22}deg)`;
+      dx=x;card.style.transform=`translate(${dx*.85}px,${y*.08}px) rotate(${dx/22}deg)`;
       const k=Math.min(1,Math.max(0,(Math.abs(dx)-30)/(need()-30)));
       yes.style.opacity=dx>0?k:0;no.style.opacity=dx<0?k:0;
     });
     const end=()=>{
       if(!down)return;down=false;
-      if(mode==='v'){const step=()=>{window.scrollBy(0,vy*16);vy*=.94;if(Math.abs(vy)>.02)inertia=requestAnimationFrame(step)};step();return}
       if(mode!=='h')return;
       const fast=Math.abs(dx)/(Date.now()-t0+1)>1.1&&Math.abs(dx)>110;
       if(Math.abs(dx)>need()||fast){const a=byDir(dx>0?'right':'left');if(a)return commit(a)}
-      card.classList.add('back');card.style.transform='';yes.style.opacity=no.style.opacity=0;
+      rest();
     };
-    card.addEventListener('pointerup',end);card.addEventListener('pointercancel',end);
+    card.addEventListener('pointerup',end);
+    card.addEventListener('pointercancel',()=>{if(mode==='h')rest();down=false});
     card.addEventListener('click',ev=>{if(moved){ev.stopPropagation();ev.preventDefault();moved=false}},true);
   }
   root.keyHandler=ev=>{if(ev.key==='ArrowRight')commit(byDir('right'));if(ev.key==='ArrowLeft')commit(byDir('left'))};
@@ -308,7 +316,7 @@ async function searchScreen(my){
       items:rows,render:c=>businessCard(c,{badge:own.tags.some(t=>c.tags.includes(t))?'общие теги':null,cls:'swipe'}),
       labels:{right:'ВП!',left:'Мимо'},hint:'тяните карточку, чтобы выбрать',
       actions:[{id:'dislike',dir:'left',label:'Мимо',icon:I.close,cls:'no'},{id:'ban',dir:'left',aux:true,label:'В ЧС',icon:I.ban,cls:'sm ban',confirm:'Добавить канал в постоянный ЧС?'},{id:'like',dir:'right',label:'Предложить',icon:I.heart,cls:'big'}],
-      empty:()=>empty('cheer','Пока всё','Новые каналы и доступные повторные ВП появятся здесь.',btn('Обновить','line',()=>run(load))),
+      empty:()=>empty('smug','Пока всё','Новые каналы и доступные повторные ВП появятся здесь.',btn('Обновить','line',()=>run(load))),
       onPick:(c,action)=>enqueue(async()=>{await api(`/channels/${own.id}/swipe`,'POST',{target:c.id,action});if(action==='like')toast('Заявка отправлена')}),
     }));
   }catch(err){if(my===S.epoch){holder.replaceChildren();showError(err.message)}}
@@ -488,8 +496,15 @@ function channelsScreen(){
     status:[statusPill(c.is_active,'в поиске','пауза'),c.auto?h('span',{class:'badge'},'автопилот'):null],
     footer:btn('Настроить визитку','line block',()=>openEdit(c.id))}));
   list.append(h('button',{class:'add-tile',onclick:openAdd},raw(I.plus),'Добавить канал',h('small',{},'без выхода из приложения')));
+  list.append(prefsBox());
   if(S.me.admin_available)list.append(adminBox(),btn('Админ-панель: все визитки и пользователи','line block',()=>{S.view={name:'admin'};render()}));
   return [...out,list];
+}
+function prefsBox(){
+  const on=S.me.notify_edits!==false;
+  return h('div',{class:'admin-box'},h('div',{},h('b',{},'Об изменении РТ-постов партнёров'),h('small',{},'Если партнёр по заявке или ВП правит свой РТ-пост, бот сразу пришлёт вам его новую версию.')),
+    h('button',{class:'switch'+(on?' on':''),role:'switch','aria-checked':String(on),'aria-label':'Уведомления об изменении РТ-постов',onclick:()=>run(async()=>{
+      await api('/prefs','POST',{notify_edits:!on});S.me.notify_edits=!on;toast(!on?'Уведомления включены':'Уведомления отключены');await render()})}));
 }
 function adminBox(){
   const on=!!S.me.admin_mode;
@@ -602,7 +617,7 @@ async function adminScreen(my){
   const owners=[...byOwner].map(([id,list])=>h('section',{class:'owner-block fade'},
     h('div',{class:'ob-head'},h('div',{},h('b',{},who(list[0].owner)),h('small',{},'id '+id+' · '+list.length+' виз.')),
       id!==S.me.id&&btn('Бан','danger sm',async()=>{if(await confirmAsk('Забанить пользователя '+id+'? Его визитки удалятся, бот перестанет ему отвечать.'))act(()=>api('/admin/ban','POST',{user_id:id,banned:true}),'Забанен')})),
-    list.map(c=>h('div',{class:'ob-row'},h('div',{},h('b',{},c.title),h('small',{},[c.username&&'@'+c.username,fmt(c.subs_count)+' подп.',c.is_active?'в поиске':'пауза',c.auto?'автопилот':null,c.deals+' заявок'].filter(Boolean).join(' · '))),
+    list.map(c=>h('div',{class:'ob-row'},h('div',{},h('b',{},c.title),h('small',{},[c.username&&'@'+c.username,fmt(c.subs_count)+' подп.',c.is_active?'в поиске':'пауза',c.auto?'автопилот':null,c.deals+' заявок',c.reports?('жалоб: '+c.reports):null].filter(Boolean).join(' · '))),
       h('div',{class:'ob-act'},h('a',{class:'link',href:c.rt_url,target:'_blank',rel:'noopener'},'пост ↗'),
         btn('Удалить','danger sm',async()=>{if(await confirmAsk('Удалить визитку «'+c.title+'»? Владельцу придёт уведомление.'))act(()=>api('/admin/channels/'+c.id,'DELETE'),'Визитка удалена')}))))));
   holder.replaceChildren(h('div',{class:'stack'},
