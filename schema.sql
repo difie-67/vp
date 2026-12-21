@@ -89,3 +89,11 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS banned_users (
  user_id BIGINT PRIMARY KEY, banned_at TIMESTAMPTZ NOT NULL DEFAULT now(), banned_by BIGINT
 );
+ALTER TABLE user_prefs ADD COLUMN IF NOT EXISTS notify_edits BOOLEAN NOT NULL DEFAULT true;
+CREATE TABLE IF NOT EXISTS reports (
+ id BIGSERIAL PRIMARY KEY,
+ channel_id BIGINT NOT NULL REFERENCES channels(id),
+ reporter_id BIGINT NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ UNIQUE(channel_id,reporter_id)
+);

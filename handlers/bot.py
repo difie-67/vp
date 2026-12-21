@@ -7,7 +7,7 @@ from aiogram.exceptions import TelegramAPIError
 from database import Database,DomainError
 from matching import parse_words
 from schedule import when_text
-from telegram_service import card,keyboard,inspect_channel,send_request,send_decision,extract_promo,link_button,app_button,post_url
+from telegram_service import notify_post_edited,card,keyboard,inspect_channel,send_request,send_decision,extract_promo,link_button,app_button,post_url
 from config import Config
 from middleware import Guard
 
@@ -228,3 +228,57 @@ async def postpone(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     await q.answer('ВП принят и отложен',show_alert=False)
     await q.message.edit_reply_markup(reply_markup=None)
     await send_decision(bot,a,b,True,auto,times,postponed=True)
+
+
+# ---------- edited RT posts ----------
+@router.edited_channel_post()
+async def rt_post_edited(m:Message,bot:Bot,db:Database):
+    ch=await db.pool.fetchrow('''SELECT * FROM channels WHERE tg_channel_id=$1 AND promo_post_message_id=$2
+        AND deleted_at IS NULL''',m.chat.id,m.message_id)
+    if not ch:
+        return
+    try:
+        promo=extract_promo(m)
+    except DomainError:
+        return
+    await db.store_promo(ch['id'],ch['promo_post_message_id'],promo)
+    await notify_post_edited(bot,db,await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1',ch['id']))
+
+@router.callback_query(F.data=='edits:off')
+async def edits_off(q:CallbackQuery,db:Database):
+    await db.set_notify_edits(q.from_user.id,False)
+    await q.answer('Уведомления отключены. Включить можно в приложении: Каналы.',show_alert=True)
+
+@router.message(Command('edits'))
+async def edits_toggle(m:Message,db:Database):
+    on=not await db.notify_edits(m.from_user.id)
+    await db.set_notify_edits(m.from_user.id,on)
+    await m.answer('Уведомления об изменении РТ-постов партнёров включены.' if on else 'Уведомления об изменении РТ-постов отключены.')
+
+@router.callback_query(F.data.regexp(r'^cancel:\d+$'))
+async def cancel(q:CallbackQuery,db:Database,bot:Bot):
+    try: d=await db.cancel_deal(q.from_user.id,int(q.data.split(':')[1]))
+    except DomainError as e: return await q.answer(str(e),show_alert=True)
+    await q.answer('ВП отменён',show_alert=True)
+    await q.message.edit_reply_markup(reply_markup=None)
+    for cid in (d['channel_a_id'],d['channel_b_id']):
+        ch=await db.pool.fetchrow('SELECT owner_id,title FROM channels WHERE id=$1',cid)
+        if ch['owner_id']!=q.from_user.id:
+            await notify(bot,ch['owner_id'],f"ВП с «{ch['title']}» отменён партнёром.")
+
+# ---------- admins: one-tap actions under a report ----------
+@router.callback_query(F.data.regexp(r'^adm:(del|ban):\d+$'))
+async def admin_action(q:CallbackQuery,db:Database,bot:Bot,config:Config):
+    if q.from_user.id not in config.admin_ids:
+        return await q.answer('Недоступно.',show_alert=True)
+    _,kind,ident=q.data.split(':');ident=int(ident)
+    if kind=='ban':
+        if ident in config.admin_ids: return await q.answer('Администратора заблокировать нельзя.',show_alert=True)
+        await db.ban(q.from_user.id,ident,True)
+        await q.answer(f'Пользователь {ident} заблокирован, его визитки удалены.',show_alert=True)
+    else:
+        ch=await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1 AND deleted_at IS NULL',ident)
+        if not ch: return await q.answer('Визитка уже удалена.',show_alert=True)
+        await db.remove_channel(ident)
+        await notify(bot,ch['owner_id'],f"Администратор удалил визитку «{ch['title']}» из бота.")
+        await q.answer('Визитка удалена.',show_alert=True)

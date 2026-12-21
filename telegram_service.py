@@ -173,3 +173,45 @@ async def backfill_owners(db,bot,pause=0.3):
             log.warning('Profile backfill failed for %s: %s',row['owner_id'],e)
             await db.pool.execute('INSERT INTO users(user_id) VALUES($1) ON CONFLICT DO NOTHING',row['owner_id'])
         await asyncio.sleep(pause)
+
+def person_line(u,uid):
+    if not u: return f"id {uid}"
+    name=' '.join(x for x in (u['first_name'],u['last_name']) if x)
+    return ' · '.join(x for x in (name,'@'+u['username'] if u['username'] else None,f"id {uid}") if x)
+
+async def send_report(bot,db,admin_ids,ch,reporter,on_channel,by_reporter):
+    """One tap on «пожаловаться» -> admins get the card, its owner and the reporter, with one-tap actions."""
+    owner=await db.profile(ch['owner_id']);rep=await db.profile(reporter)
+    text=(f"🚩 Жалоба на визитку «{ch['title']}»"+(f" (@{ch['username']})" if ch['username'] else '')+
+          f"\nПДП: {ch['subs_count']}\nВладелец: {person_line(owner,ch['owner_id'])}\n"
+          f"Пожаловался: {person_line(rep,reporter)}\n"
+          f"Жалоб на эту визитку: {on_channel} · всего от этого человека: {by_reporter}")
+    if ch['promo_text']:
+        text+="\n\n«"+ch['promo_text'][:300]+('…' if len(ch['promo_text'])>300 else '')+"»"
+    rows=[[link_button('Открыть РТ-пост',post_url(ch))],[('🗑 Удалить визитку',f"adm:del:{ch['id']}")]]
+    if ch['owner_id'] not in admin_ids: rows.append([('⛔ Бан владельца',f"adm:ban:{ch['owner_id']}")])
+    if reporter not in admin_ids and reporter!=ch['owner_id']: rows.append([('⛔ Бан жалобщика',f"adm:ban:{reporter}")])
+    for admin in admin_ids:
+        await notify(bot,admin,text,keyboard(*rows))
+
+async def notify_post_edited(bot,db,ch):
+    """The RT post of `ch` was edited: everybody in an open deal with it sees the new version right away."""
+    for row in await db.edit_audience(ch['id']):
+        user=row['owner_id']
+        if user==ch['owner_id'] or not await db.notify_edits(user):
+            continue
+        buttons=[[link_button('Открыть РТ-пост',post_url(ch))]]
+        if row['status']=='pending':
+            if row['acceptor']: buttons.append([('❌ Отклонить заявку',f"decision:{row['deal_id']}:no")])
+        elif row['cancellable']:
+            buttons.append([('🚫 Отменить ВП',f"cancel:{row['deal_id']}")])
+        buttons.append([('🔕 Не уведомлять об изменениях','edits:off')])
+        note=('Заявка ещё ждёт ответа.' if row['status']=='pending' else
+              ('Опубликованные ранее копии не изменятся; то, что ещё в очереди, выйдет уже в новой версии.' if row['cancellable']
+               else 'Уже опубликованные копии не изменятся.'))
+        await notify(bot,user,f"✏️ Канал «{ch['title']}» изменил свой РТ-пост (ВП с «{row['partner_title']}»). Вот как он выглядит теперь ↓\n{note}")
+        try:
+            await bot.copy_message(chat_id=user,from_chat_id=ch['tg_channel_id'],message_id=ch['promo_post_message_id'],
+                                   reply_markup=keyboard(*[b for b in buttons if b]))
+        except TelegramAPIError:
+            await notify(bot,user,(ch['promo_text'] or 'Не удалось показать пост — откройте его по ссылке.')[:3500],keyboard(*[b for b in buttons if b]))

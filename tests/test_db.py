@@ -8,7 +8,7 @@ from database import Database,DomainError
 class Flow(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
-        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users RESTART IDENTITY CASCADE')
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports RESTART IDENTITY CASCADE')
         self.a=await self.db.register(10,-100123,'A','a',100,['art'],[],50,12,1)
         self.b=await self.db.register(20,-100456,'B','b',90,['art'],[],100,24,2)
     async def asyncTearDown(self):
@@ -250,3 +250,21 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         channels,stats,banned=await self.db.overview()
         self.assertEqual((stats['channels'],stats['owners'],stats['users']),(2,2,1))
         self.assertEqual(channels[0]['o_username'],'ann')
+
+    async def test_reports(self):
+        new,on,by=await self.db.add_report(self.b,10);self.assertEqual((new,on,by),(True,1,1))
+        new,on,by=await self.db.add_report(self.b,10);self.assertEqual((new,on),(False,1))      # same person twice: counted once
+        new,on,by=await self.db.add_report(self.b,77);self.assertEqual((on,by),(2,1))
+    async def test_edit_audience_and_cancel(self):
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        aud=await self.db.edit_audience(self.a)                      # B (acceptor) must hear that A's post changed
+        self.assertEqual([(r['owner_id'],r['acceptor'],r['status']) for r in aud],[(20,True,'pending')])
+        self.assertEqual([(r['owner_id'],r['acceptor']) for r in await self.db.edit_audience(self.b)],[(10,False)])
+        await self.db.decide(20,d['id'],True)
+        self.assertTrue((await self.db.edit_audience(self.a))[0]['cancellable'])
+        with self.assertRaises(DomainError): await self.db.cancel_deal(99,d['id'])
+        await self.db.cancel_deal(20,d['id'])
+        self.assertEqual(await self.db.pool.fetchval("SELECT count(*) FROM post_queue WHERE status='waiting_publish'"),0)
+        self.assertEqual(await self.db.edit_audience(self.a),[])
+        self.assertTrue(await self.db.notify_edits(10))
+        await self.db.set_notify_edits(10,False);self.assertFalse(await self.db.notify_edits(10))
