@@ -23,13 +23,13 @@ def fake_bot(photo=True):
     return NS(id=1,get_chat=AsyncMock(side_effect=lambda ref:chats[ref]),get_chat_member=AsyncMock(side_effect=lambda *a:member()),
               get_chat_member_count=AsyncMock(return_value=500),forward_message=AsyncMock(side_effect=lambda chat_id,from_chat_id,message_id:msg(message_id)),
               delete_message=AsyncMock(),send_message=AsyncMock(),get_file=AsyncMock(return_value=NS(file_path='photos/f.jpg')),
-              download_file=AsyncMock(return_value=io.BytesIO(b'JPEGDATA')))
+              download_file=AsyncMock(return_value=io.BytesIO(b'\xff\xd8\xffJPEGDATA')))
 
 @unittest.skipUnless(os.getenv('TEST_DATABASE_URL'),'set TEST_DATABASE_URL to a disposable database')
 class Api(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
-        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports,ai_verdicts,ai_notes RESTART IDENTITY CASCADE')
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports,ai_verdicts,ai_notes,ai_log,channel_banners RESTART IDENTITY CASCADE')
         self.bot=fake_bot()
         app=web.Application(middlewares=[api_auth])
         app.update(bg=set(),autopilot=NS(tick=AsyncMock()),config=Config(TOKEN,'x','https://x.example','s'*20,'forward',1,frozenset({42})),db=self.db,bot=self.bot,bot_username='vpbot')
@@ -71,7 +71,7 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((deals[0]['incoming'],deals[0]['partner']['id']),(True,a))
         self.assertEqual((await self.call(42,'POST',f"/deals/{deals[0]['id']}/decision",{'accept':True}))[0],200)
         self.assertEqual((await self.call(42,'GET','/deals'))[1][0]['status'],'approved')
-        st,pic=await self.call(42,'GET',f'/channels/{a}/photo');self.assertEqual(pic,b'JPEGDATA')
+        st,pic=await self.call(42,'GET',f'/channels/{a}/photo');self.assertEqual(pic,b'\xff\xd8\xffJPEGDATA')
 
     async def test_admin_mode_forbidden_for_others(self):
         self.assertEqual((await self.call(7,'POST','/admin_mode',{'enabled':True}))[0],409)
@@ -185,3 +185,20 @@ class Api(unittest.IsolatedAsyncioTestCase):
         st,res=await self.call(42,'GET','/admin/ai');self.assertEqual([n['text'] for n in res['notes']],['правило'])
         await self.call(42,'DELETE',f"/admin/ai/notes/{res['notes'][0]['id']}")
         self.assertEqual((await self.call(42,'GET','/admin/ai'))[1]['notes'],[])
+    async def test_banner_and_broken_picture(self):
+        cid=(await self.call(7,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'}))[1]['id']
+        url=f'/api/channels/{cid}/banner'
+        r=await self.client.put(url,data=b'<html>no</html>',headers=self.h(7));self.assertEqual(r.status,409)
+        r=await self.client.put(url,data=b'\x89PNG\r\n\x1a\n123',headers=self.h(8));self.assertEqual(r.status,409)   # not the owner
+        before=(await self.call(7,'GET','/channels'))[1][0]['photo']
+        r=await self.client.put(url,data=b'\x89PNG\r\n\x1a\n123',headers=self.h(7));body=await r.json()
+        self.assertEqual((r.status,body['banner']),(200,True));self.assertNotEqual(body['photo'],before)
+        self.assertEqual((await self.call(7,'GET',f'/channels/{cid}/photo'))[1],b'\x89PNG\r\n\x1a\n123')
+        st,body=await self.call(7,'DELETE',f'/channels/{cid}/banner');self.assertEqual((body['banner'],body['photo']),(False,before))
+        from web import PHOTOS
+        PHOTOS.clear();self.bot.download_file.return_value=io.BytesIO(b'not a picture')
+        self.assertEqual((await self.client.get(f'/api/channels/{cid}/photo',headers=self.h(7))).status,404)
+    async def test_admin_reset(self):
+        self.assertEqual((await self.call(7,'POST','/admin/forget',{}))[0],409)
+        self.assertEqual((await self.call(42,'POST','/admin/forget',{'bans':True}))[0],200)
+

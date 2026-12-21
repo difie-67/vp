@@ -8,7 +8,7 @@ from database import Database,DomainError
 class Flow(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db=await Database.connect(os.environ['TEST_DATABASE_URL'])
-        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports,ai_verdicts,ai_notes RESTART IDENTITY CASCADE')
+        await self.db.pool.execute('TRUNCATE post_queue,vp_deals,swipes,channels,user_prefs,users,banned_users,reports,ai_verdicts,ai_notes,ai_log,channel_banners RESTART IDENTITY CASCADE')
         self.a=await self.db.register(10,-100123,'A','a',100,['art'],[],50,12,1)
         self.b=await self.db.register(20,-100456,'B','b',90,['art'],[],100,24,2)
     async def asyncTearDown(self):
@@ -268,3 +268,39 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.db.edit_audience(self.a),[])
         self.assertTrue(await self.db.notify_edits(10))
         await self.db.set_notify_edits(10,False);self.assertFalse(await self.db.notify_edits(10))
+    async def test_edit_brings_refused_pair_back_ban_does_not(self):
+        ids=lambda rows:[x['id'] for x in rows]
+        post=lambda text:{'text':text,'media':'text','entities':[]}
+        await self.db.store_promo(self.a,1,post('a1'));await self.db.store_promo(self.b,2,post('b1'))
+        await self.db.swipe(10,self.a,self.b,'dislike')
+        self.assertEqual(ids(await self.db.candidates(10,self.a)),[])
+        await self.db.store_promo(self.b,2,post('b1'))                       # same post re-read: nothing changes
+        self.assertEqual(ids(await self.db.candidates(10,self.a)),[])
+        await self.db.store_promo(self.b,2,post('b2'))
+        self.assertEqual(ids(await self.db.candidates(10,self.a)),[self.b])
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like');await self.db.decide(20,d['id'],False)
+        self.assertEqual(ids(await self.db.candidates(10,self.a)),[])
+        await self.db.store_promo(self.a,1,post('a2'))                       # A rewrote the refused post
+        self.assertEqual(ids(await self.db.candidates(10,self.a)),[self.b])
+        await self.db.swipe(10,self.a,self.b,'ban')
+        await self.db.store_promo(self.a,1,post('a3'));await self.db.store_promo(self.b,2,post('b3'))
+        self.assertEqual(ids(await self.db.candidates(10,self.a)),[])
+        await self.db.forget()                                               # reset keeps bans...
+        self.assertEqual(ids(await self.db.candidates(10,self.a)),[])
+        await self.db.forget(self.a,True)                                    # ...unless asked
+        self.assertEqual(ids(await self.db.candidates(10,self.a)),[self.b])
+    async def test_reset_forgets_cooldown_and_pending(self):
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        await self.db.forget()
+        self.assertEqual(await self.db.pool.fetchval('SELECT status FROM vp_deals'),'cancelled')
+        await self.db.pool.execute("UPDATE vp_deals SET status='completed',completed_at=now()")
+        await self.db.forget()
+        self.assertEqual(len(await self.db.candidates(10,self.a)),1)
+    async def test_reconnected_channel_starts_clean(self):
+        await self.db.set_banner(20,self.b,b'x','image/png')
+        d,_,_=await self.db.swipe(10,self.a,self.b,'like')
+        await self.db.remove_channel(self.b)
+        await self.db.register(20,-100456,'B','b',90,['art'],[],100,24,9)
+        self.assertIsNone(await self.db.banner(self.b))
+        self.assertEqual([x['id'] for x in await self.db.candidates(10,self.a)],[self.b])
+

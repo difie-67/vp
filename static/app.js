@@ -46,7 +46,7 @@ const I={
 document.querySelectorAll('[data-ico]').forEach(n=>n.innerHTML=I[n.dataset.ico].replace('<svg','<svg fill="currentColor"'));
 
 /* ---------- state & transport ---------- */
-const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,dealsChannel:null,searchMode:{},busy:false,epoch:0,queue:Promise.resolve()};
+const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,dealsChannel:null,searchMode:{},searched:new Set(),busy:false,epoch:0,queue:Promise.resolve()};
 const showError=msg=>{errorBox.hidden=!msg;errorBox.textContent=msg||''};
 function toast(text){const t=$('#toast');t.textContent=text;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,2600)}
 async function api(path,method='GET',body){
@@ -70,8 +70,8 @@ const photoCache=new Map();
 function photoUrl(ch){
   if(!ch.photo)return Promise.resolve(null);
   const key=ch.id+':'+ch.photo;
-  if(!photoCache.has(key))photoCache.set(key,fetch(`/api/channels/${ch.id}/photo`,{headers:{'X-Telegram-Init-Data':tg?.initData||''}})
-    .then(r=>r.ok?r.blob():Promise.reject()).then(b=>URL.createObjectURL(b)).catch(()=>null));
+  if(!photoCache.has(key))photoCache.set(key,fetch(`/api/channels/${ch.id}/photo?v=${ch.photo}`,{headers:{'X-Telegram-Init-Data':tg?.initData||''}})
+    .then(r=>r.ok?r.blob():Promise.reject()).then(b=>URL.createObjectURL(b)).catch(()=>{photoCache.delete(key);return null}));
   return photoCache.get(key);
 }
 
@@ -156,7 +156,7 @@ function media(ch){
   if(!ch.photo)return null;
   const box=h('div',{class:'media loading'});
   photoUrl(ch).then(u=>{if(!u)return box.remove();const img=h('img',{src:u,alt:'',draggable:'false'});
-    img.onload=()=>box.classList.remove('loading');box.append(img)});
+    img.onload=()=>box.classList.remove('loading');img.onerror=()=>{photoCache.delete(ch.id+':'+ch.photo);box.remove()};box.append(img)});
   return box;
 }
 function post(ch){
@@ -314,8 +314,13 @@ async function searchScreen(my){
   if(mode==='auto')return autoScreen(own,my);
   if(!own.policy?.set)return content.append(policyQuestion(own));
   if(!own.is_active)return content.append(empty('smug','Поиск на паузе','Канал выключен — включите его в настройках.',btn('Настройки канала','line',()=>openEdit(own.id))));
-  const holder=h('div',{},h('div',{class:'skeleton'}));content.append(holder);
+  const holder=h('div',{});content.append(holder);
   content.append(h('div',{class:'after-deck'},btn('Пропущенные ранее','line block',()=>{S.view={name:'history'};render()})));
+  // nothing is searched (and the AI is not asked) until the person says so: they may have come to edit DNI first
+  const key=own.id+'|'+own.dni_words.join(',');
+  if(!S.searched.has(key))return holder.append(empty('think','Готовы искать?',own.dni_words.length?'Проверим каналы на ваш DNI и покажем подходящие.':'Покажем каналы, подходящие по порогу подписчиков.',
+    btn('Найти ВП','lime',()=>{S.searched.add(key);render()},true)));
+  holder.append(h('div',{class:'skeleton'}));
   const seen=new Set(),status=h('div',{class:'checking',hidden:true});content.insertBefore(status,holder);
   let pile=null,left=0;
   const nothing=()=>left?empty('think','Нейронка читает посты','Кандидаты появятся по мере проверки на ваш DNI.'):
@@ -600,6 +605,29 @@ async function removeChannel(c){
     S.view=null;await load();
   });
 }
+// any picture from the phone -> JPEG no larger than 1280px, small enough for the server
+async function shrink(file){
+  const img=await createImageBitmap(file).catch(()=>{throw Error('Не удалось прочитать картинку. Выберите JPG или PNG.')});
+  for(const [side,q] of [[1280,.86],[1280,.72],[1000,.7],[800,.6]]){
+    const k=Math.min(1,side/Math.max(img.width,img.height)),cv=document.createElement('canvas');
+    cv.width=Math.round(img.width*k);cv.height=Math.round(img.height*k);
+    const ctx=cv.getContext('2d');ctx.fillStyle='#1b1d18';ctx.fillRect(0,0,cv.width,cv.height);ctx.drawImage(img,0,0,cv.width,cv.height);
+    const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',q));
+    if(blob&&blob.size<=900000)return blob;
+  }
+  throw Error('Картинка слишком большая.');
+}
+function bannerField(c){
+  const send=async(method,body)=>{
+    const res=await fetch(`/api/channels/${c.id}/banner`,{method,headers:{'X-Telegram-Init-Data':tg?.initData||'','Content-Type':'image/jpeg'},body});
+    const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||'Ошибка сервера');
+    replaceChannel(data);toast(method==='PUT'?'Баннер добавлен':'Баннер убран');await render();
+  };
+  const file=h('input',{type:'file',accept:'image/*',hidden:true,onchange:()=>{const f=file.files[0];if(f)run(async()=>send('PUT',await shrink(f)))}});
+  return fieldBlock('Свой баннер визитки',h('div',{class:'stack'},file,btn(c.banner?'Заменить баннер':'Загрузить картинку','line block',()=>file.click()),
+    c.banner?btn('Убрать баннер','danger block',()=>run(()=>send('DELETE'))):null),
+    'Показывается в визитке вместо картинки из РТ-поста. На сам пост, который публикуется у партнёров, не влияет.');
+}
 function editScreen(c){
   if(!c){S.view=null;return h('div')}
   const {f,nodes}=rulesFields(c);
@@ -612,7 +640,7 @@ function editScreen(c){
   const save=h('button',{type:'submit',class:'btn lime block'},'Сохранить');
   const form=h('form',{class:'fade'},
     fieldBlock('Заменить РТ-пост (ссылка)',link,'Оставьте пустым, чтобы не менять. Пост — из этого же канала.'),
-    ...nodes,fieldBlock('Интервал между публикациями, мин',interval),
+    bannerField(c),...nodes,fieldBlock('Интервал между публикациями, мин',interval),
     h('div',{class:'admin-box'},h('div',{},h('b',{},'Участвую в поиске'),h('small',{},'Выключите, чтобы поставить визитку на паузу.')),active),
     h('div',{class:'admin-box'},h('div',{},h('b',{},'Показывать меня как админа'),h('small',{},'Другие увидят в визитке ваше имя и ссылку на профиль. По умолчанию скрыто.')),showOwner),
     save,btn('Назад','line block',()=>{S.view=null;render()}),btn('Удалить канал из бота','danger block',()=>removeChannel(c)),
@@ -639,11 +667,16 @@ async function adminScreen(my){
       id!==S.me.id&&btn('Бан','danger sm',async()=>{if(await confirmAsk('Забанить пользователя '+id+'? Его визитки удалятся, бот перестанет ему отвечать.'))act(()=>api('/admin/ban','POST',{user_id:id,banned:true}),'Забанен')})),
     list.map(c=>h('div',{class:'ob-row'},h('div',{},h('b',{},c.title),h('small',{},[c.username&&'@'+c.username,fmt(c.subs_count)+' подп.',c.is_active?'в поиске':'пауза',c.auto?'автопилот':null,c.deals+' заявок',c.reports?('жалоб: '+c.reports):null].filter(Boolean).join(' · '))),
       h('div',{class:'ob-act'},h('a',{class:'link',href:c.rt_url,target:'_blank',rel:'noopener'},'пост ↗'),
+        btn('Сброс','line sm',async()=>{if(await confirmAsk('Забыть историю отказов и пропусков для «'+c.title+'»?'))act(()=>api('/admin/forget','POST',{channel:c.id}),'История канала сброшена')}),
         btn('Удалить','danger sm',async()=>{if(await confirmAsk('Удалить визитку «'+c.title+'»? Владельцу придёт уведомление.'))act(()=>api('/admin/channels/'+c.id,'DELETE'),'Визитка удалена')}))))));
   holder.replaceChildren(h('div',{class:'stack'},
     h('div',{class:'stats'},cell(st.users,'в боте'),cell(st.owners,'владельцев'),cell(st.channels,'визиток'),cell(st.active,'в поиске'),cell(st.deals,'заявок')),
     h('div',{class:'field'},h('label',{},'Забанить по Telegram ID'),h('div',{class:'row'},idBox,btn('Забанить','danger',()=>{const id=Number(idBox.value);if(!id)return;act(()=>api('/admin/ban','POST',{user_id:id,banned:true}),'Забанен')}))),
     ov.banned.length?h('div',{},h('div',{class:'cap'},'В бане'),ov.banned.map(u=>h('div',{class:'ob-row'},h('div',{},h('b',{},who(u)),h('small',{},'id '+u.id)),btn('Разбанить','line sm',()=>act(()=>api('/admin/ban','POST',{user_id:u.id,banned:false}),'Разбанен'))))):null,
+    h('div',{class:'field'},h('label',{},'Сбросить историю'),h('div',{class:'stack'},
+      btn('Забыть отказы и пропуски','line block',async()=>{if(await confirmAsk('Забыть, кто кому отказывал и кого пропустил? Открытые заявки без ответа отменятся. ЧС останутся.'))act(()=>api('/admin/forget','POST',{}),'История сброшена')}),
+      btn('Забыть всё, включая ЧС','danger block',async()=>{if(await confirmAsk('Стереть ВСЮ историю связей, включая личные ЧС людей?'))act(()=>api('/admin/forget','POST',{bans:true}),'История и ЧС сброшены')})),
+      h('small',{},'Уже принятые ВП в очереди публикаций не трогаются.')),
     h('div',{class:'cap'},'Визитки по владельцам'),owners.length?owners:h('p',{class:'muted'},'Пока ни одной визитки.')));
   holder.before(btn('Нейронка: обучение и отклонённое','line block ai-open',()=>{S.view={name:'ai'};render()}));
 }
@@ -677,8 +710,17 @@ async function aiScreen(my){
     h('p',{class:'muted small'},[st.model?'Последней отвечала: '+st.model:'Ещё не отвечала',st.paused?'лимит запросов исчерпан':null,st.error?'последняя ошибка: '+st.error:null].filter(Boolean).join(' · ')),
     log,form,
     h('div',{},h('div',{class:'cap'},'Памятка'),st.notes.length?st.notes.map(n=>row(n.text,'',btn('Забыть','danger sm',()=>act(()=>api('/admin/ai/notes/'+n.id,'DELETE'),'Правило удалено')))):h('p',{class:'muted small'},'Пока пусто.')),
-    h('div',{},h('div',{class:'cap'},'Отсеяно по DNI'),st.dni.length?st.dni.map(x=>row(`${x.post} → ${x.channel}`,`${x.reason||'попадает под DNI'} · DNI: ${x.dni.join(', ')}`,
-      btn('Разрешить','line sm',()=>act(()=>api('/admin/ai/allow','POST',{key:x.key}),'Пара разрешена')))):h('p',{class:'muted small'},'Никого.'))));
+    h('div',{},h('div',{class:'cap'},'Разбор по постам'+(st.queued?` · в очереди ${st.queued}`:'')),st.verdicts.length?st.verdicts.map(x=>h('div',{class:'verdict'},
+      row(`${x.post} → ${x.channel}`,`DNI: ${x.dni.join(', ')||'—'}`,h('span',{class:'pill'+(x.allowed?' on':'')},x.allowed?'подходит':'отсеян')),
+      h('p',{class:'why'},x.reason||'Модель не объяснила.'),
+      h('details',{},h('summary',{},'пост, модель'),h('p',{},x.text||'(без текста)'),h('small',{},(x.model||'')+' · '+time(x.at))),
+      btn(x.allowed?'Отсеивать':'Разрешить','line sm',()=>act(()=>api('/admin/ai/allow','POST',{key:x.key,allowed:!x.allowed}),'Решение изменено')))):h('p',{class:'muted small'},'Проверок ещё не было.'),
+      st.verdicts.length?btn('Перепроверить всё заново','line block',async()=>{if(await confirmAsk('Забыть все решения нейронки? Они проверятся заново при следующем поиске и потратят квоту.'))act(()=>api('/admin/ai/recheck','POST',{}),'Решения забыты')}):null),
+    h('div',{},h('div',{class:'cap'},'Журнал запросов и размышления'),st.log.length?st.log.map(l=>h('details',{class:'logline'+(l.ok?'':' bad')},
+      h('summary',{},`${time(l.created_at)} · ${l.ok?'ок':'сбой'} · ${Math.round(l.seconds)} с · ${l.model||'модель не выбрана'}`),
+      h('p',{},l.note),
+      l.reasoning?[h('div',{class:'cap'},'Размышления'),h('pre',{},l.reasoning)]:h('p',{class:'muted small'},'Эта модель не прислала размышлений.'),
+      l.answer?[h('div',{class:'cap'},'Ответ'),h('pre',{},l.answer)]:null)):h('p',{class:'muted small'},'Пусто.'))));
 }
 
 /* ---------- boot ---------- */

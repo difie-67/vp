@@ -76,6 +76,7 @@ def extract_promo(m):
     text=m.text or m.caption or ''
     ents=[e.model_dump(mode='json',exclude_none=True) for e in (m.entities or m.caption_entities or [])]
     return {'text':text[:4096] or None,'media':m.content_type,'photo_id':thumb.file_id if thumb else None,
+            'photo_uid':getattr(thumb,'file_unique_id',None),
             'entities':[e for e in ents if e['offset']+e['length']<=len(text.encode('utf-16-le'))//2 and e['offset']<4096],
             'link':preview_link(m,text,ents)}
 

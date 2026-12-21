@@ -50,18 +50,24 @@ class Database:
         row = await self.pool.fetchrow('''
             INSERT INTO channels(owner_id,tg_channel_id,title,username,subs_count,tags,dni_words,min_subs,
                vp_duration_hours,promo_post_chat_id,promo_post_message_id,promo_text,promo_media,promo_photo_id,
-               promo_entities,promo_link)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$10,$11,$12,$13,$14::jsonb,$15)
+               promo_entities,promo_link,promo_photo_uid)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$10,$11,$12,$13,$14::jsonb,$15,$16)
             ON CONFLICT(tg_channel_id) DO UPDATE SET owner_id=EXCLUDED.owner_id,deleted_at=NULL,title=EXCLUDED.title,username=EXCLUDED.username,
                subs_count=EXCLUDED.subs_count,tags=EXCLUDED.tags,dni_words=EXCLUDED.dni_words,
                min_subs=EXCLUDED.min_subs,vp_duration_hours=EXCLUDED.vp_duration_hours,
                promo_post_message_id=EXCLUDED.promo_post_message_id,promo_text=EXCLUDED.promo_text,
                promo_media=EXCLUDED.promo_media,promo_photo_id=EXCLUDED.promo_photo_id,
-               promo_entities=EXCLUDED.promo_entities,promo_link=EXCLUDED.promo_link,is_active=true
+               promo_entities=EXCLUDED.promo_entities,promo_link=EXCLUDED.promo_link,
+               promo_photo_uid=EXCLUDED.promo_photo_uid,is_active=true,
+               promo_changed_at=CASE WHEN channels.promo_entities IS NOT NULL AND (
+                   channels.promo_post_message_id<>EXCLUDED.promo_post_message_id OR channels.promo_text IS DISTINCT FROM EXCLUDED.promo_text
+                   OR channels.promo_media IS DISTINCT FROM EXCLUDED.promo_media OR channels.promo_link IS DISTINCT FROM EXCLUDED.promo_link
+                   OR channels.promo_entities<>EXCLUDED.promo_entities OR channels.promo_photo_uid<>EXCLUDED.promo_photo_uid)
+                 THEN now() ELSE channels.promo_changed_at END
             WHERE channels.owner_id=EXCLUDED.owner_id OR channels.deleted_at IS NOT NULL RETURNING id
             ''',user,chat_id,title,username,subs,tags,dni,min_subs,duration,promo_id,
             promo.get('text'),promo.get('media'),promo.get('photo_id'),
-            json.dumps(promo.get('entities') or []),promo.get('link'))
+            json.dumps(promo.get('entities') or []),promo.get('link'),promo.get('photo_uid'))
         if not row:
             raise DomainError('Этот канал уже зарегистрирован другим администратором.')
         return row['id']
@@ -72,8 +78,13 @@ class Database:
 
     async def store_promo(self,cid,message_id,promo):
         await self.pool.execute('''UPDATE channels SET promo_post_message_id=$2,promo_text=$3,promo_media=$4,
-            promo_photo_id=$5,promo_entities=$6::jsonb,promo_link=$7 WHERE id=$1''',cid,message_id,promo.get('text'),
-            promo.get('media'),promo.get('photo_id'),json.dumps(promo.get('entities') or []),promo.get('link'))
+            promo_photo_id=$5,promo_entities=$6::jsonb,promo_link=$7,promo_photo_uid=$8,
+            -- a really different post (not a re-read of the same one) gives refused pairs another chance
+            promo_changed_at=CASE WHEN promo_entities IS NOT NULL AND (promo_post_message_id<>$2 OR promo_text IS DISTINCT FROM $3
+                OR promo_media IS DISTINCT FROM $4 OR promo_link IS DISTINCT FROM $7 OR promo_entities<>$6::jsonb
+                OR promo_photo_uid<>$8) THEN now() ELSE promo_changed_at END
+            WHERE id=$1''',cid,message_id,promo.get('text'),
+            promo.get('media'),promo.get('photo_id'),json.dumps(promo.get('entities') or []),promo.get('link'),promo.get('photo_uid'))
 
     async def update_settings(self,user,cid,tags,dni,min_subs,duration,interval,active):
         async with self.pool.acquire() as c,c.transaction():
@@ -92,7 +103,7 @@ class Database:
         if any(s['action']=='ban' for s in swipes):
             return False
         previous=next((s for s in swipes if s['from_channel_id']==a['id']),None)
-        deals=await c.fetch("""SELECT *, completed_at > now()-interval '7 days' AS cooling
+        deals=await c.fetch("""SELECT *, completed_at > now()-interval '7 days' AND NOT forgotten AS cooling
           FROM vp_deals WHERE
           (channel_a_id=$1 AND channel_b_id=$2) OR (channel_a_id=$2 AND channel_b_id=$1)
           """,a['id'],b['id'])
@@ -100,6 +111,11 @@ class Database:
                (d['status']=='completed' and d['cooling']) for d in deals):
             return False
         if previous and not ignore_swipe:
+            # a new version of the refused post brings the pair back (only a ban is forever)
+            def edited(ch):
+                return ch['promo_changed_at'] is not None and ch['promo_changed_at']>previous['created_at']
+            if edited(b) or (previous['action']=='like' and edited(a)):
+                return True
             return previous['action']=='like' and any(
                 d['status']=='completed' and d['completed_at'] >= previous['created_at']
                 for d in deals)
@@ -285,6 +301,9 @@ class Database:
             await c.execute("UPDATE channels SET deleted_at=now(),is_active=false WHERE id=$1",cid)
             await c.execute("UPDATE autopilot SET enabled=false,next_run=NULL WHERE channel_id=$1",cid)
             await self.close_deals(c,cid,'Channel removed')
+            await c.execute("DELETE FROM swipes WHERE action<>'ban' AND (from_channel_id=$1 OR to_channel_id=$1)",cid)
+            await c.execute('DELETE FROM channel_banners WHERE channel_id=$1',cid)
+            await c.execute('UPDATE channels SET banner_hash=NULL WHERE id=$1',cid)
             return await c.fetchval("SELECT max(scheduled_delete_at) FROM post_queue WHERE target_channel_id=$1 AND status='published'",cid)
 
     async def ban(self,admin,user,banned):
@@ -369,14 +388,25 @@ class Database:
         await self.pool.execute('''INSERT INTO ai_verdicts(key,allowed,reason,model,post_channel_id,dni_channel_id)
             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(key) DO NOTHING''',key,allowed,reason,model,post_channel,dni_channel)
 
-    async def allow_verdict(self,key):
-        await self.pool.execute("UPDATE ai_verdicts SET allowed=true,model='admin' WHERE key=$1",key)
-
-    async def rejections(self):
-        dni=await self.pool.fetch('''SELECT v.key,v.reason,v.model,p.title AS post_title,d.title AS dni_title,d.dni_words
+    async def verdicts_journal(self):
+        return await self.pool.fetch('''SELECT v.key,v.allowed,v.reason,v.model,v.created_at,p.title AS post_title,
+              d.title AS dni_title,d.dni_words,p.promo_text
             FROM ai_verdicts v JOIN channels p ON p.id=v.post_channel_id JOIN channels d ON d.id=v.dni_channel_id
-            WHERE NOT v.allowed AND p.deleted_at IS NULL AND d.deleted_at IS NULL ORDER BY v.created_at DESC LIMIT 30''')
-        return dni
+            WHERE p.deleted_at IS NULL AND d.deleted_at IS NULL ORDER BY v.created_at DESC LIMIT 60''')
+
+    async def set_verdict(self,key,allowed):
+        await self.pool.execute("UPDATE ai_verdicts SET allowed=$2,model='admin' WHERE key=$1",key,allowed)
+
+    async def clear_verdicts(self):
+        await self.pool.execute('DELETE FROM ai_verdicts')
+
+    async def add_ai_log(self,model,seconds,ok,note,reasoning,answer):
+        await self.pool.execute('INSERT INTO ai_log(model,seconds,ok,note,reasoning,answer) VALUES($1,$2,$3,$4,$5,$6)',
+                                model,seconds,ok,note,(reasoning or '')[:12000],(answer or '')[:6000])
+        await self.pool.execute('DELETE FROM ai_log WHERE id NOT IN (SELECT id FROM ai_log ORDER BY id DESC LIMIT 60)')
+
+    async def ai_log(self):
+        return await self.pool.fetch('SELECT * FROM ai_log ORDER BY id DESC LIMIT 30')
 
     async def ai_notes(self):
         return await self.pool.fetch('SELECT id,text FROM ai_notes ORDER BY id')
@@ -393,3 +423,29 @@ class Database:
     async def recheck_rejected(self):
         """A new rule may clear what was rejected before: those get a second look, approvals are kept."""
         await self.pool.execute("DELETE FROM ai_verdicts WHERE NOT allowed")
+
+    # ---------- admin: forget who refused whom ----------
+    async def forget(self,cid=None,bans=False):
+        """Clear skips, refusals and cooldowns (for one channel or all). Bans stay unless asked."""
+        async with self.pool.acquire() as c,c.transaction():
+            await c.execute('SELECT pg_advisory_xact_lock(81002)')
+            await c.execute("""DELETE FROM swipes WHERE ($1::bigint IS NULL OR from_channel_id=$1 OR to_channel_id=$1)
+                AND ($2 OR action<>'ban')""",cid,bans)
+            await c.execute("""UPDATE vp_deals SET status='cancelled',decided_at=now() WHERE status='pending'
+                AND ($1::bigint IS NULL OR channel_a_id=$1 OR channel_b_id=$1)""",cid)
+            await c.execute("""UPDATE vp_deals SET forgotten=true WHERE status IN ('completed','cancelled')
+                AND ($1::bigint IS NULL OR channel_a_id=$1 OR channel_b_id=$1)""",cid)
+
+    async def set_banner(self,user,cid,data,mime):
+        import hashlib
+        await self.owned(user,cid)
+        async with self.pool.acquire() as c,c.transaction():
+            if data is None:
+                await c.execute('DELETE FROM channel_banners WHERE channel_id=$1',cid)
+            else:
+                await c.execute('''INSERT INTO channel_banners(channel_id,data,mime) VALUES($1,$2,$3)
+                    ON CONFLICT(channel_id) DO UPDATE SET data=EXCLUDED.data,mime=EXCLUDED.mime''',cid,data,mime)
+            await c.execute('UPDATE channels SET banner_hash=$2 WHERE id=$1',cid,hashlib.md5(data).hexdigest()[:10] if data else None)
+
+    async def banner(self,cid):
+        return await self.pool.fetchrow('SELECT data,mime FROM channel_banners WHERE channel_id=$1',cid)
