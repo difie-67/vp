@@ -97,9 +97,6 @@ CREATE TABLE IF NOT EXISTS reports (
  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  UNIQUE(channel_id,reporter_id)
 );
-ALTER TABLE channels ADD COLUMN IF NOT EXISTS mod_status TEXT;
-ALTER TABLE channels ADD COLUMN IF NOT EXISTS mod_reason TEXT;
-ALTER TABLE channels ADD COLUMN IF NOT EXISTS mod_hash TEXT;
 CREATE TABLE IF NOT EXISTS ai_verdicts (
  key TEXT PRIMARY KEY, allowed BOOLEAN NOT NULL, reason TEXT, model TEXT,
  post_channel_id BIGINT, dni_channel_id BIGINT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()

@@ -227,7 +227,7 @@ async def postpone(q:CallbackQuery,db:Database,bot:Bot,config:Config):
 
 # ---------- edited RT posts ----------
 @router.edited_channel_post()
-async def rt_post_edited(m:Message,bot:Bot,db:Database,moderator=None):
+async def rt_post_edited(m:Message,bot:Bot,db:Database):
     ch=await db.pool.fetchrow('''SELECT * FROM channels WHERE tg_channel_id=$1 AND promo_post_message_id=$2
         AND deleted_at IS NULL''',m.chat.id,m.message_id)
     if not ch:
@@ -237,9 +237,7 @@ async def rt_post_edited(m:Message,bot:Bot,db:Database,moderator=None):
     except DomainError:
         return
     await db.store_promo(ch['id'],ch['promo_post_message_id'],promo)
-    await db.mark_post(ch['id'])
     await notify_post_edited(bot,db,await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1',ch['id']))
-    if moderator: await moderator.sweep()
 
 @router.callback_query(F.data=='edits:off')
 async def edits_off(q:CallbackQuery,db:Database):
@@ -264,16 +262,11 @@ async def cancel(q:CallbackQuery,db:Database,bot:Bot):
             await notify(bot,ch['owner_id'],f"ВП с «{ch['title']}» отменён партнёром.")
 
 # ---------- admins: one-tap actions under a report ----------
-@router.callback_query(F.data.regexp(r'^adm:(del|ban|ok):\d+$'))
+@router.callback_query(F.data.regexp(r'^adm:(del|ban):\d+$'))
 async def admin_action(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     if q.from_user.id not in config.admin_ids:
         return await q.answer('Недоступно.',show_alert=True)
     _,kind,ident=q.data.split(':');ident=int(ident)
-    if kind=='ok':
-        try: ch=await db.approve_post(ident)
-        except DomainError as e: return await q.answer(str(e),show_alert=True)
-        await notify(bot,ch['owner_id'],f"Проверка пройдена: «{ch['title']}» снова в поиске.")
-        return await q.answer('Канал пропущен.',show_alert=True)
     if kind=='ban':
         if ident in config.admin_ids: return await q.answer('Администратора заблокировать нельзя.',show_alert=True)
         await db.ban(q.from_user.id,ident,True)

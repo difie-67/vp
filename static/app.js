@@ -514,8 +514,7 @@ function channelsScreen(){
   const out=[heading('Мои каналы','Визитки и условия взаимного пиара.')];
   const list=h('div',{class:'stack'});
   for(const c of S.channels)list.append(businessCard(c,{cls:'fade',
-    status:[c.mod==='block'?h('span',{class:'pill bad'},'не прошёл проверку'):c.mod==='pending'?h('span',{class:'pill'},'проверяется'):statusPill(c.is_active,'в поиске','пауза'),c.auto?h('span',{class:'badge'},'автопилот'):null],
-    terms:c.mod==='block'?[h('b',{},'Скрыт из поиска. '),(c.mod_reason||'Пост не прошёл проверку')+'. Замените РТ-пост в настройках.']:null,
+    status:[statusPill(c.is_active,'в поиске','пауза'),c.auto?h('span',{class:'badge'},'автопилот'):null],
     footer:btn('Настроить визитку','line block',()=>openEdit(c.id))}));
   list.append(h('button',{class:'add-tile',onclick:openAdd},raw(I.plus),'Добавить канал',h('small',{},'без выхода из приложения')));
   list.append(prefsBox());
@@ -678,8 +677,6 @@ async function aiScreen(my){
     h('p',{class:'muted small'},[st.model?'Последней отвечала: '+st.model:'Ещё не отвечала',st.paused?'лимит запросов исчерпан':null,st.error?'последняя ошибка: '+st.error:null].filter(Boolean).join(' · ')),
     log,form,
     h('div',{},h('div',{class:'cap'},'Памятка'),st.notes.length?st.notes.map(n=>row(n.text,'',btn('Забыть','danger sm',()=>act(()=>api('/admin/ai/notes/'+n.id,'DELETE'),'Правило удалено')))):h('p',{class:'muted small'},'Пока пусто.')),
-    h('div',{},h('div',{class:'cap'},'Отклонённые посты'),st.blocked.length?st.blocked.map(c=>row(c.title,c.reason||'',h('div',{class:'ob-act'},h('a',{class:'link',href:c.rt_url,target:'_blank',rel:'noopener'},'пост ↗'),
-      btn('Пропустить','line sm',()=>act(()=>api('/admin/ai/allow','POST',{channel:c.id}),'Канал пропущен'))))):h('p',{class:'muted small'},'Никого.')),
     h('div',{},h('div',{class:'cap'},'Отсеяно по DNI'),st.dni.length?st.dni.map(x=>row(`${x.post} → ${x.channel}`,`${x.reason||'попадает под DNI'} · DNI: ${x.dni.join(', ')}`,
       btn('Разрешить','line sm',()=>act(()=>api('/admin/ai/allow','POST',{key:x.key}),'Пара разрешена')))):h('p',{class:'muted small'},'Никого.'))));
 }

@@ -330,7 +330,6 @@ nav button.on{box-shadow:0 2px 0 #000;outline:2px solid #000}
 
 /* AI: candidates still being checked, admin chat */
 .checking{font-family:var(--mono);font-size:11.5px;color:var(--muted);text-align:center;margin:0 0 14px}
-.pill.bad{border-color:#000;color:var(--red)}
 .ai-open{margin-bottom:16px}
 textarea{resize:vertical;line-height:1.4}
 .chat{display:grid;gap:12px}

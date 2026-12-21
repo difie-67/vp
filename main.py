@@ -12,7 +12,6 @@ from handlers.bot import router
 from scheduler import Worker
 from autopilot import Autopilot
 from ai import OpenRouter,Moderator
-from telegram_service import send_blocked
 from telegram_service import backfill_previews,backfill_owners
 from web import api_auth,routes
 
@@ -52,17 +51,12 @@ async def startup(app):
     worker=Worker(db,bot,config.post_mode)
     app['moderator']=None
     if config.openrouter_key:
-        db.moderation=True
-        async def blocked(ch,reason):
-            await send_blocked(bot,db,config.admin_ids,ch,reason)
-        app['moderator']=Moderator(db,OpenRouter(config.openrouter_key,config.ai_model),blocked)
+        app['moderator']=Moderator(db,OpenRouter(config.openrouter_key,config.ai_model))
     scheduler=AsyncIOScheduler(timezone='UTC')
     scheduler.add_job(worker.tick,'interval',seconds=60,max_instances=1,coalesce=True,misfire_grace_time=60)
     scheduler.add_job(worker.refresh,'interval',minutes=10,max_instances=1,coalesce=True)
     app['autopilot']=Autopilot(db,bot,config.public_url+'/?tab=deals',config.admin_ids,app['moderator'])
     scheduler.add_job(app['autopilot'].tick,'interval',seconds=90,max_instances=1,coalesce=True)
-    if app['moderator']:
-        scheduler.add_job(app['moderator'].sweep,'interval',seconds=120,max_instances=1,coalesce=True)
     scheduler.start()
     app['scheduler']=scheduler
     app['startup_tick']=asyncio.create_task(worker.tick())

@@ -36,7 +36,6 @@ def public(ch,user=None,owners=None):
              photo=hashlib.md5(pic.encode()).hexdigest()[:10] if pic else None,
              own=user is not None and ch['owner_id']==user,show_owner=ch['show_owner'],admin=owner_card(ch,owners),
              auto='auto_enabled' in ch.keys() and bool(ch['auto_enabled']),
-             mod=ch['mod_status'] if user==ch['owner_id'] else None,mod_reason=ch['mod_reason'] if user==ch['owner_id'] else None,
              policy={'mode':ch['accept_mode'],'days':list(ch['window_days']),'from':ch['window_from'].strftime('%H:%M'),
                      'to':ch['window_to'].strftime('%H:%M'),'tz':ch['tz'],'set':ch['policy_set']})
     return d
@@ -148,7 +147,6 @@ async def create_channel(r):
     cid=await db.register(r['user'],chat.id,chat.title,chat.username,count,tags,dni,minimum,duration,mid,promo=promo)
     if d.get('policy'):
         await db.set_policy(r['user'],cid,*parse_policy(d['policy']))
-    check_soon(r)
     return response({'id':cid})
 
 async def candidates(r):
@@ -166,21 +164,13 @@ async def swipe(r):
     await send_request(r.app['bot'],result,r.app['config'].public_url+'/?tab=deals')
     return response({'ok':True})
 
-def check_soon(r):
-    """A new or replaced RT post: run the AI check in the background right away."""
-    ai=r.app.get('moderator')
-    if ai:
-        task=asyncio.create_task(ai.sweep())
-        r.app['bg'].add(task);task.add_done_callback(r.app['bg'].discard)
-
 async def admin_ai(r):
     require_admin(r)
     db,ai=r.app['db'],r.app.get('moderator')
-    blocked,dni=await db.rejections()
+    dni=await db.rejections()
     return response({'enabled':ai is not None,'paused':bool(ai and ai.client.paused),
         'model':ai and ai.client.last_model,'error':ai and ai.client.last_error,
         'notes':[dict(x) for x in await db.ai_notes()],
-        'blocked':[{'id':c['id'],'title':c['title'],'reason':c['mod_reason'],'rt_url':post_url(c)} for c in blocked],
         'dni':[{'key':x['key'],'post':x['post_title'],'channel':x['dni_title'],'dni':x['dni_words'],'reason':x['reason']} for x in dni]})
 
 async def admin_ai_chat(r):
@@ -200,7 +190,6 @@ async def admin_ai_note(r):
     text=' '.join(str((await r.json())['text']).split())[:300]
     if not text: raise ValueError()
     await r.app['db'].add_note(text)
-    check_soon(r)
     return response({'ok':True})
 
 async def admin_ai_forget(r):
@@ -211,8 +200,7 @@ async def admin_ai_forget(r):
 async def admin_ai_allow(r):
     require_admin(r)
     d=await r.json()
-    if d.get('channel'): await r.app['db'].approve_post(int(d['channel']))
-    else: await r.app['db'].allow_verdict(str(d['key']))
+    await r.app['db'].allow_verdict(str(d['key']))
     return response({'ok':True})
 
 async def photo(r):
@@ -355,7 +343,6 @@ async def settings(r):
         if target.id!=channel['tg_channel_id']:
             raise DomainError('РТ-пост должен быть из этого же канала.')
         await db.set_promo(r['user'],cid,mid,await fetch_promo(r.app['bot'],r['user'],channel['tg_channel_id'],mid))
-        check_soon(r)
     await db.update_settings(r['user'],cid,tags,dni,minimum,duration,interval,d['active'])
     if d.get('policy'):
         await db.set_policy(r['user'],cid,*parse_policy(d['policy']))

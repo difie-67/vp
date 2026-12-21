@@ -51,8 +51,6 @@ class Worker:
                         job=await c.fetchrow("""SELECT q.*,ch.tg_channel_id,ch.owner_id,ch.title,ch.username,
                            ch.post_interval_minutes FROM post_queue q JOIN channels ch ON ch.id=q.target_channel_id
                            WHERE q.status='waiting_publish' AND q.scheduled_publish_at<=now()
-                           AND NOT EXISTS (SELECT 1 FROM channels src WHERE src.tg_channel_id=q.source_chat_id
-                             AND src.mod_status='pending')   -- edited post still being checked
                            AND NOT EXISTS (SELECT 1 FROM post_queue p WHERE p.target_channel_id=q.target_channel_id
                              AND p.status='waiting_publish' AND (p.scheduled_publish_at,p.id)<(q.scheduled_publish_at,q.id))
                            AND NOT EXISTS (SELECT 1 FROM post_queue p WHERE p.target_channel_id=q.target_channel_id
