@@ -7,10 +7,17 @@
 
 :root{
   color-scheme:dark;
-  --bg:#1b1d18;--bg-2:#22251e;--line:rgba(241,255,207,.1);--line-2:rgba(241,255,207,.2);
-  --cream:#f1ffcf;--text:#e9eedb;--muted:#9da38b;
-  --lime:#c7ff1f;--lime-deep:#7d9f0c;--ink:#10130a;--red:#ff7a5c;
+  --bg:#12151e;--bg-2:#191d28;--line:rgba(255,255,255,.09);--line-2:rgba(255,255,255,.17);
+  --cream:#f4f2ee;--text:#dcdfe8;--muted:#a2a8b8;
+  --lime:#c7ff1f;--lime-deep:#7d9f0c;--ink:#10130a;--peri:#a9b4fb;--red:#ff7a5c;
   --glass:rgba(255,255,255,.055);
+  --key:#282d3d;--dock:rgba(34,38,54,.78);--smoke:rgba(28,32,46,.52);
+  --sheen:radial-gradient(90% 60% at 4% -6%,rgba(255,255,255,.15),transparent 60%),radial-gradient(80% 45% at 100% 104%,rgba(169,180,251,.14),transparent 65%);
+  --rim:linear-gradient(160deg,rgba(255,226,196,.6),rgba(255,255,255,.14) 35%,rgba(255,255,255,.09) 70%,rgba(169,180,251,.55));
+  /* pixel contour: corners cut in two 4px steps */
+  --step:polygon(0 8px,4px 8px,4px 4px,8px 4px,8px 0,calc(100% - 8px) 0,calc(100% - 8px) 4px,calc(100% - 4px) 4px,calc(100% - 4px) 8px,100% 8px,100% calc(100% - 8px),calc(100% - 4px) calc(100% - 8px),calc(100% - 4px) calc(100% - 4px),calc(100% - 8px) calc(100% - 4px),calc(100% - 8px) 100%,8px 100%,8px calc(100% - 4px),4px calc(100% - 4px),4px calc(100% - 8px),0 calc(100% - 8px),0 8px);
+  --step-line:polygon(evenodd,0 8px,4px 8px,4px 4px,8px 4px,8px 0,calc(100% - 8px) 0,calc(100% - 8px) 4px,calc(100% - 4px) 4px,calc(100% - 4px) 8px,100% 8px,100% calc(100% - 8px),calc(100% - 4px) calc(100% - 8px),calc(100% - 4px) calc(100% - 4px),calc(100% - 8px) calc(100% - 4px),calc(100% - 8px) 100%,8px 100%,8px calc(100% - 4px),4px calc(100% - 4px),4px calc(100% - 8px),0 calc(100% - 8px),0 8px,2px 10px,6px 10px,6px 6px,10px 6px,10px 2px,calc(100% - 10px) 2px,calc(100% - 10px) 6px,calc(100% - 6px) 6px,calc(100% - 6px) 10px,calc(100% - 2px) 10px,calc(100% - 2px) calc(100% - 15px),calc(100% - 6px) calc(100% - 15px),calc(100% - 6px) calc(100% - 11px),calc(100% - 10px) calc(100% - 11px),calc(100% - 10px) calc(100% - 7px),10px calc(100% - 7px),10px calc(100% - 11px),6px calc(100% - 11px),6px calc(100% - 15px),2px calc(100% - 15px),2px 10px,0 8px);
+  --step-rim:polygon(evenodd,0 8px,4px 8px,4px 4px,8px 4px,8px 0,calc(100% - 8px) 0,calc(100% - 8px) 4px,calc(100% - 4px) 4px,calc(100% - 4px) 8px,100% 8px,100% calc(100% - 8px),calc(100% - 4px) calc(100% - 8px),calc(100% - 4px) calc(100% - 4px),calc(100% - 8px) calc(100% - 4px),calc(100% - 8px) 100%,8px 100%,8px calc(100% - 4px),4px calc(100% - 4px),4px calc(100% - 8px),0 calc(100% - 8px),0 8px,1.5px 9.5px,5.5px 9.5px,5.5px 5.5px,9.5px 5.5px,9.5px 1.5px,calc(100% - 9.5px) 1.5px,calc(100% - 9.5px) 5.5px,calc(100% - 5.5px) 5.5px,calc(100% - 5.5px) 9.5px,calc(100% - 1.5px) 9.5px,calc(100% - 1.5px) calc(100% - 9.5px),calc(100% - 5.5px) calc(100% - 9.5px),calc(100% - 5.5px) calc(100% - 5.5px),calc(100% - 9.5px) calc(100% - 5.5px),calc(100% - 9.5px) calc(100% - 1.5px),9.5px calc(100% - 1.5px),9.5px calc(100% - 5.5px),5.5px calc(100% - 5.5px),5.5px calc(100% - 9.5px),1.5px calc(100% - 9.5px),1.5px 9.5px,0 8px);
   --noise:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
   --sans:Onest,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:Mono,ui-monospace,"SF Mono",Menlo,monospace;
   --r:12px;
@@ -18,14 +25,7 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
 html{background:var(--bg)}
-body{zoom:.9;margin:0;min-height:calc(100dvh / .9);color:var(--text);font-family:var(--sans);font-size:15px;line-height:1.45;background-color:var(--bg);
-  background-image:
-    radial-gradient(520px 380px at 92% 4%,rgba(199,255,31,.10),transparent 70%),
-    radial-gradient(560px 520px at -10% 55%,rgba(150,170,255,.07),transparent 70%),
-    radial-gradient(420px 420px at 110% 95%,rgba(255,160,90,.05),transparent 70%),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='520' height='900' fill='none'%3E%3Cpath d='M-20 560C90 520 160 640 280 590S440 430 560 470' stroke='%23c7ff1f' stroke-opacity='.16' stroke-width='1.5'/%3E%3C/svg%3E"),
-    linear-gradient(rgba(241,255,207,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(241,255,207,.04) 1px,transparent 1px);
-  background-size:auto,auto,auto,520px 900px,28px 28px,28px 28px;background-attachment:fixed;
+body{zoom:.9;margin:0;min-height:calc(100dvh / .9);color:var(--text);font-family:var(--sans);font-size:15px;line-height:1.45;
   -webkit-font-smoothing:antialiased;overflow-x:hidden}
 #app{overflow-x:clip;max-width:520px;margin:0 auto;padding:14px 16px calc(112px + env(safe-area-inset-bottom));min-height:calc(100dvh / .9)}
 body.typing #app{padding-bottom:40px}
@@ -146,7 +146,7 @@ svg{display:block}
   border-color:rgba(255,255,255,.16);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),inset 0 -1px 0 rgba(0,0,0,.25),0 18px 40px rgba(0,0,0,.4)}
 .stage .front.fly{transition:transform .26s cubic-bezier(.3,.7,.4,1),opacity .26s}
 .stage .front.back{transition:transform .3s cubic-bezier(.3,1.6,.5,1)}
-.stamp{position:absolute;top:18px;z-index:3;font-family:var(--mono);font-weight:700;font-size:24px;letter-spacing:.04em;text-transform:uppercase;padding:4px 13px;border:3px solid;border-radius:12px;opacity:0;pointer-events:none;background:rgba(20,22,17,.85)}
+.stamp{position:absolute;top:18px;z-index:3;font-family:var(--mono);font-weight:700;font-size:24px;letter-spacing:.04em;text-transform:uppercase;padding:4px 13px;border:3px solid;border-radius:12px;opacity:0;pointer-events:none;background:rgba(18,21,30,.88)}
 .stamp.yes{left:14px;color:var(--lime);transform:rotate(-11deg)}
 .stamp.no{right:14px;color:var(--red);transform:rotate(10deg)}
 .deck-actions{display:flex;justify-content:center;align-items:flex-end;gap:16px;margin-top:14px;padding:14px 0 8px;position:sticky;bottom:calc(88px + env(safe-area-inset-bottom));z-index:6;background:linear-gradient(to top,rgba(27,29,24,.98) 62%,rgba(27,29,24,0));pointer-events:none}
@@ -220,7 +220,7 @@ input:focus,textarea:focus{border-color:var(--lime);background:rgba(0,0,0,.3)}
 
 /* nav — pinned to the bottom; hidden while the keyboard is open */
 nav{position:fixed;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(calc(100% - 28px),420px);z-index:10;display:flex;gap:4px;
-  background:rgba(30,33,26,.78);-webkit-backdrop-filter:blur(18px) saturate(1.3);backdrop-filter:blur(18px) saturate(1.3);border:1px solid rgba(255,255,255,.13);border-radius:22px;padding:5px;
+  background:var(--dock);-webkit-backdrop-filter:blur(18px) saturate(1.3);backdrop-filter:blur(18px) saturate(1.3);border:1px solid rgba(255,255,255,.13);border-radius:22px;padding:5px;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 14px 30px rgba(0,0,0,.45)}
 body.typing nav{display:none}
 nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;padding:9px 4px 8px;border-radius:17px;font-family:var(--mono);font-size:10.5px;font-weight:700;color:var(--muted);position:relative;transition:background .15s,color .15s}
@@ -248,7 +248,7 @@ body.busy #content{opacity:.6;transition:opacity .2s .15s}
 /* bottom sheet */
 body.sheet-open{overflow:hidden}
 .sheet-bg{position:fixed;inset:0;z-index:40;background:rgba(8,10,6,.6);display:flex;align-items:flex-end;justify-content:center;animation:fadein .2s}
-.sheet{width:100%;max-width:520px;border-radius:26px 26px 0 0;padding:20px 18px calc(22px + env(safe-area-inset-bottom));display:grid;gap:14px;background:linear-gradient(160deg,rgba(60,66,48,.97),rgba(34,38,28,.98));animation:rise .25s cubic-bezier(.2,.8,.3,1)}
+.sheet{width:100%;max-width:520px;border-radius:26px 26px 0 0;padding:20px 18px calc(22px + env(safe-area-inset-bottom));display:grid;gap:14px;background:linear-gradient(160deg,rgba(48,54,76,.97),rgba(24,28,40,.98));animation:rise .25s cubic-bezier(.2,.8,.3,1)}
 .sheet h3{font-size:20px;letter-spacing:-.03em;color:var(--cream)}
 .presets{margin:0}.sheet .pick{max-width:none;white-space:normal;text-align:left;overflow:visible}
 @keyframes fadein{from{opacity:0}}@keyframes rise{from{transform:translateY(40px);opacity:0}}
@@ -367,3 +367,59 @@ details p{font-size:13px;margin-top:7px;white-space:pre-wrap;overflow-wrap:anywh
 .text-item{display:grid;gap:8px;padding:9px 0 9px 12px;border-left:2px solid var(--line-2);margin-top:6px}
 .text-open{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;text-align:left;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .text-open .badge{flex:none;font-style:normal}
+
+/* ---- live background: the grid and its lit cells are drawn by field() in app.js ---- */
+#field{position:fixed;top:0;left:0;z-index:-1;pointer-events:none;background:
+  radial-gradient(120% 30% at 75% -4%,rgba(246,176,120,.26),transparent 75%),
+  radial-gradient(120% 40% at 20% 6%,rgba(190,130,190,.17),transparent 75%),
+  radial-gradient(90% 40% at 0% 100%,rgba(130,145,250,.12),transparent 75%)}
+
+/* ---- dusk: pixels are the accent (background, card contour, icons, mascot, loader), everything else is smooth.
+   Tappable things keep the comic outline: black line, hard black bottom ---- */
+
+/* cards: smoked glass inside a stepped contour. ::before = black line, ::after = the glass, .rim = its lit edge */
+.card{position:relative;isolation:isolate;padding:20px 18px 25px;border:0;border-radius:0;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:0 20px 30px -10px rgba(0,0,0,.45)}
+.card::before,.card::after,.rim{content:"";position:absolute;border-radius:0;opacity:1;pointer-events:none}
+.card::before{inset:0;z-index:-1;background:#000;clip-path:var(--step-line)}
+.card::after{inset:2px 2px 7px;z-index:-2;clip-path:var(--step);background:var(--sheen),var(--smoke);-webkit-backdrop-filter:blur(14px) saturate(1.4);backdrop-filter:blur(14px) saturate(1.4)}
+.rim{inset:2px 2px 7px;z-index:-1;clip-path:var(--step-rim);background:var(--rim)}
+.card.inline,.stage .front{box-shadow:0 20px 30px -10px rgba(0,0,0,.45)}
+.card.inline::after{-webkit-backdrop-filter:none;backdrop-filter:none}
+/* the next card: only its bottom edge peeks out */
+.stage .ghost{inset:14px 14px 0;transform:translateY(10px);border:0;border-radius:0;background:#000;clip-path:polygon(0 calc(100% - 16px),100% calc(100% - 16px),100% calc(100% - 8px),calc(100% - 4px) calc(100% - 8px),calc(100% - 4px) calc(100% - 4px),calc(100% - 8px) calc(100% - 4px),calc(100% - 8px) 100%,8px 100%,8px calc(100% - 4px),4px calc(100% - 4px),4px calc(100% - 8px),0 calc(100% - 8px))}
+.stage .ghost::after{content:"";position:absolute;inset:0 2px 6px;background:var(--bg-2)}
+.post{border-style:solid;border-color:var(--line)}
+/* the numbers people decide by stand in columns */
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 10px;margin:16px 0}
+.facts>span{display:flex;flex-direction:column}
+.facts>span b{order:-1;font-size:20px;line-height:1.2;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.facts>span:nth-child(n+4){display:block;grid-column:1/-1}
+.facts>span:nth-child(n+4) b{font-size:inherit}
+
+/* type: one smooth face; the monospace stays in the logo and in code */
+.btn,.seg button,.pick,.act,nav button,.link,.handle,.owner,.hint,.report,.checking,.cap,.badge,.pill,.stamp,.add-tile,.how summary,details summary,.field label,.deal .when,.stats small,.suggest small,#toast{font-family:var(--sans);letter-spacing:0;text-transform:none}
+.btn,.seg button,.pick,.act,nav button,.link,.badge,.pill,.field label{font-weight:600}
+.title,.bc-head h2,.empty h2,.for-channel .big{font-weight:600}
+.btn{font-size:14.5px}.btn.sm,.row.three .btn{font-size:12.5px}
+.seg button,.pick{font-size:13.5px}
+nav button,.act,.stats small{font-size:11.5px}
+.link,.handle,.owner,.hint,.report,.checking,.cap,.badge,.pill,.field label,.deal .when,.suggest small{font-size:12.5px}
+.link:not(.plain),.owner a{color:var(--peri)}.owner a{border-color:currentColor}
+
+/* controls: pills */
+.btn{border-radius:99px;padding:14px 22px}.btn.sm{border-radius:99px;padding:9px 14px}.row.three .btn{padding:12px 6px}
+.btn.lime{box-shadow:0 4px 0 var(--sh),inset 0 1px 0 rgba(255,255,255,.5)}
+.seg{border-radius:99px;background:var(--dock)}
+.seg button{border-radius:99px}
+.pick,.pill,.badge{border-radius:99px}
+.round{background:var(--dock)}
+nav{border-radius:30px}nav button{border-radius:24px}
+:is(button,a,summary):focus-visible{outline:2px solid var(--cream);outline-offset:2px}
+
+/* the choice: three round keys; the page fades out under them, edge to edge */
+.deck-actions{background:none}
+.deck-actions::before{content:"";position:absolute;z-index:-1;inset:-14px -16px -100px;pointer-events:none;background:linear-gradient(to bottom,rgba(18,21,30,0),rgba(18,21,30,.94) 32%,rgba(18,21,30,.94) 66%,rgba(18,21,30,0))}
+.hint,.after-deck{position:relative;z-index:7}   /* they follow the keys: the fade must not dim them */
+.act span.c{background:var(--key)}
+.act.big span.c{background:var(--lime);box-shadow:0 5px 0 var(--lime-deep),inset 0 1px 0 rgba(255,255,255,.5)}
+.act{color:var(--text)}
