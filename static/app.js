@@ -99,7 +99,7 @@ const tx=(key,v)=>(TEXTS[key]??key).replace(/\{(\w+)\}/g,(m,n)=>v&&n in v?v[n]:m
 document.querySelectorAll('[data-tx]').forEach(n=>n.textContent=tx(n.dataset.tx));
 
 /* ---------- state & transport ---------- */
-const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,dealsChannel:null,searchMode:{},searched:new Set(),busy:false,epoch:0,queue:Promise.resolve()};
+const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,dealsChannel:null,mineChannel:'all',mineMode:null,searchMode:{},searched:new Set(),busy:false,epoch:0,queue:Promise.resolve()};
 const showError=msg=>{errorBox.hidden=!msg;errorBox.textContent=msg||''};
 function toast(text){const t=$('#toast');t.textContent=text;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,2600)}
 async function api(path,method='GET',body){
@@ -201,6 +201,7 @@ function richText(text,ents){
 const tiles=(items,cls='')=>h('div',{class:'tiles'},items.length?items.map(x=>h('span',{class:'tile '+cls},x)):h('span',{class:'tile none'},'—'));
 const heading=(title,sub)=>h('div',{class:'fade intro'},h('h1',{class:'title'},title),sub&&h('p',{class:'sub'},sub));
 const btn=(label,cls,fn,arrow)=>{const b=h('button',{type:'button',class:'btn '+cls,onclick:fn},label);if(arrow)b.append(raw(PIXEL_ARROW));return b};
+const plainTitle=n=>{n.classList.add('plain-title');return n};
 function empty(mood,title,text,action){return h('div',{class:'empty fade'},mascot(mood),h('h2',{},title),h('p',{},text),action)}
 const KIND={photo:'фото',video:'видео',animation:'гиф',document:'файл',audio:'аудио',voice:'голосовое',sticker:'стикер'};
 function openPost(ch){return h('a',{class:'link',href:ch.rt_url,target:'_blank',rel:'noopener',onclick:ev=>{ev.stopPropagation();if(tg?.openTelegramLink){ev.preventDefault();tg.openTelegramLink(ch.rt_url)}}},'открыть ↗')}
@@ -230,7 +231,7 @@ function factsLine(ch){
 }
 // the business card: who they are, their RT post proudly in the middle, then the rules
 function businessCard(ch,{badge,status,terms,cls='',footer}={}){
-  return h('article',{class:'card glass '+cls},h('i',{class:'rim'}),
+  return h('article',{class:'card glass '+cls},
     h('header',{class:'bc-head'+(ch.photo?'':' with-mascot')},
       h('div',{class:'bc-id'},
         h('div',{class:'bc-badges'},status,badge&&h('span',{class:'badge'},badge),ch.own&&h('span',{class:'badge test'},tx('card.test'))),
@@ -359,6 +360,7 @@ async function render(){
   if(S.view?.name==='edit')return content.append(editScreen(S.channels.find(c=>c.id===S.view.id)));
   if(S.tab==='channels')return content.append(...channelsScreen());
   if(S.tab==='deals')return content.append(...dealsScreen());
+  if(S.tab==='mine')return content.append(...mineScreen());
   await searchScreen(my);
 }
 const seg=(items,cur,pick)=>h('div',{class:'seg'},items.map(([id,label,extra])=>h('button',{type:'button',class:id===cur?'on':'',onclick:()=>pick(id)},label,extra)));
@@ -378,8 +380,8 @@ async function searchScreen(my){
   content.append(h('div',{class:'after-deck'},btn(tx('history.title'),'line block',()=>{S.view={name:'history'};render()})));
   // nothing is searched (and the AI is not asked) until the person says so: they may have come to edit DNI first
   const key=own.id+'|'+own.dni_words.join(',');
-  if(!S.searched.has(key))return holder.append(empty('think',tx('search.ready_title'),own.dni_words.length?tx('search.ready_dni'):tx('search.ready_nodni'),
-    btn(tx('search.find'),'lime',()=>{S.searched.add(key);render()},true)));
+  if(!S.searched.has(key))return holder.append(plainTitle(empty('think',tx('search.ready_title'),own.dni_words.length?tx('search.ready_dni'):tx('search.ready_nodni'),
+    btn(tx('search.find'),'lime',()=>{S.searched.add(key);render()},true))));
   holder.append(loader(tx('search.loading_title'),tx('search.loading_text')));
   const seen=new Set(),status=h('div',{class:'checking',hidden:true});content.insertBefore(status,holder);
   let pile=null,left=0,waiting=false;   // waiting = the AI is really at work and we keep asking
@@ -537,7 +539,7 @@ function dealsScreen(){
   out.push(h('div',{class:'for-channel'},h('span',{class:'cap'},sel==='all'?tx('deals.for_all'):tx('deals.for_one')),
     h('div',{class:'big'},own?own.title:tx('deals.all')),
     own&&h('small',{},pending.length?tx('deals.waiting_n',{n:pending.length}):tx('deals.no_new'))));
-  const mine=sel==='all'?S.deals:S.deals.filter(d=>d.mine.id===sel);
+  const mine=S.deals.filter(d=>d.incoming&&d.status==='pending'&&(sel==='all'||d.mine.id===sel));
   out.push(seg([['swipe',tx('deals.swipes'),pending.length?h('b',{},pending.length):null],['list',tx('deals.list'),h('b',{},mine.length)]],effective,m=>{S.dealsMode=m;render()}));
   if(effective==='swipe'){
     out.push(pending.length?deck({
@@ -551,23 +553,41 @@ function dealsScreen(){
     }):empty('smug',tx('deals.noin_title'),tx('deals.noin_text'),btn(tx('search.partner'),'lime',()=>navigate('search'),true)));
     return out;
   }
-  if(!mine.length)return [...out,empty('think',tx('deals.empty_title'),tx('deals.empty_text'),btn(tx('search.partner'),'lime',()=>navigate('search'),true))];
-  const list=h('div',{class:'stack'});
-  for(const d of [...mine].sort((a,b)=>Number(b.incoming&&b.status==='pending')-Number(a.incoming&&a.status==='pending'))){
-    const p=d.partner,card=h('article',{class:'glass card deal fade'},h('i',{class:'rim'}),
-      h('div',{class:'head'},h('div',{},h('div',{class:'when'},(d.incoming?tx('deals.incoming'):tx('deals.outgoing'))+(d.auto?' · автопилот':'')+' · '+time(d.created_at)),h('h3',{},d.a_title+' ↔ '+d.b_title)),
-        h('span',{class:'pill s-'+d.status+(d.status==='approved'?' on':'')},dealStatus(d))),
-      h('div',{class:'muted small'},`${d.a_title}: ${d.a_duration} ч · ${d.b_title}: ${d.b_duration} ч · ПДП партнёра ${fmt(p.subs_count)}`));
-    const more=btn('Визитка партнёра ↓','line block',()=>{const c=card.querySelector('.card');if(c){c.remove();more.textContent='Визитка партнёра ↓'}else{more.after(businessCard(p,{cls:'inline'}));more.textContent='Свернуть визитку ↑'}});
-    card.append(more);
-    if(d.incoming&&d.status==='pending')card.append(h('div',{class:'row three'},
-      btn(tx('deals.decline'),'line',()=>decide(d,false)),d.mine.policy.mode==='asap'?btn(tx('deals.later'),'line',()=>decide(d,true,true)):null,btn(tx('deals.accept'),'lime',()=>decide(d,true))));
-    if(d.cancellable&&!(d.incoming&&d.status==='pending'))card.append(btn(tx(d.status==='pending'?'deals.withdraw':'deals.cancel'),'danger block',()=>cancelDeal(d)));
-    if(d.posts.length)card.append(h('div',{class:'timeline'},d.posts.map(x=>h('div',{},h('b',{},x.title+' · '+tx('status.post_'+(x.removed_early_at?'early':x.status))),
-      h('div',{},tx('status.times',{published:time(x.published_at||x.scheduled_publish_at),deleted:time(x.removed_early_at||x.scheduled_delete_at)}))))));
-    list.append(card);
-  }
-  return [...out,list];
+  if(!mine.length)return [...out,empty('smug',tx('deals.noin_title'),tx('deals.noin_text'),btn(tx('search.partner'),'lime',()=>navigate('search'),true))];
+  return [...out,h('div',{class:'stack'},mine.map(dealCard))];
+}
+function dealCard(d){
+  const p=d.partner,card=h('article',{class:'glass card deal fade'},
+    h('div',{class:'head'},h('div',{},h('div',{class:'when'},(d.incoming?tx('deals.incoming'):tx('deals.outgoing'))+(d.auto?' · автопилот':'')+' · '+time(d.created_at)),h('h3',{},d.a_title+' ↔ '+d.b_title)),
+      h('span',{class:'pill s-'+d.status+(d.status==='approved'?' on':'')},dealStatus(d))),
+    h('div',{class:'muted small'},`${d.a_title}: ${d.a_duration} ч · ${d.b_title}: ${d.b_duration} ч · ПДП партнёра ${fmt(p.subs_count)}`));
+  const more=btn('Визитка партнёра ↓','line block',()=>{const c=card.querySelector('.card');if(c){c.remove();more.textContent='Визитка партнёра ↓'}else{more.after(businessCard(p,{cls:'inline'}));more.textContent='Свернуть визитку ↑'}});
+  card.append(more);
+  if(d.incoming&&d.status==='pending')card.append(h('div',{class:'row three'},
+    btn(tx('deals.decline'),'line',()=>decide(d,false)),d.mine.policy.mode==='asap'?btn(tx('deals.later'),'line',()=>decide(d,true,true)):null,btn(tx('deals.accept'),'lime',()=>decide(d,true))));
+  if(d.cancellable&&!(d.incoming&&d.status==='pending'))card.append(btn(tx(d.status==='pending'?'deals.withdraw':'deals.cancel'),'danger block',()=>cancelDeal(d)));
+  if(d.posts.length)card.append(h('div',{class:'timeline'},d.posts.map(x=>h('div',{},h('b',{},x.title+' · '+tx('status.post_'+(x.removed_early_at?'early':x.status))),
+    h('div',{},tx('status.times',{published:time(x.published_at||x.scheduled_publish_at),deleted:time(x.removed_early_at||x.scheduled_delete_at)}))))));
+  return card;
+}
+
+/* everything already in motion: sent and unanswered, queued or live, finished */
+const myGroup=d=>d.status==='pending'?(d.incoming?null:'waiting'):d.status==='approved'?'active':'past';
+function mineScreen(){
+  const out=[heading(tx('my.title'),tx('my.sub'))];
+  if(!S.channels.length)return [...out,empty('think',tx('deals.none_title'),tx('deals.none_text'),btn(tx('search.add'),'lime',openAdd,true))];
+  if(S.mineChannel!=='all'&&!S.channels.some(c=>c.id===S.mineChannel))S.mineChannel='all';
+  const sel=S.mineChannel;
+  if(S.channels.length>1)out.push(h('div',{class:'chiprow'},[['all',tx('deals.all')],...S.channels.map(c=>[c.id,c.title])].map(([id,title])=>
+    h('button',{class:'pick'+(id===sel?' on':''),onclick:()=>{S.mineChannel=id;render()}},title))));
+  const groups={waiting:[],active:[],past:[]};
+  for(const d of S.deals){const g=myGroup(d);if(g&&(sel==='all'||d.mine.id===sel))groups[g].push(d)}
+  const mode=S.mineMode||(groups.waiting.length?'waiting':groups.active.length?'active':'past');
+  out.push(seg([['waiting',tx('my.waiting')],['active',tx('my.active')],['past',tx('my.past')]].map(([id,label])=>[id,label,groups[id].length?h('b',{},groups[id].length):null]),mode,m=>{S.mineMode=m;render()}));
+  const rows=groups[mode];
+  out.push(rows.length?h('div',{class:'stack'},rows.map(dealCard)):
+    empty('smug',tx('my.'+mode+'_none'),tx('my.'+mode+'_hint'),mode==='past'?null:btn(tx('search.partner'),'lime',()=>navigate('search'),true)));
+  return out;
 }
 async function cancelDeal(d){
   if(!await confirmAsk(tx(d.status==='pending'?'ask.withdraw':'ask.cancel',{channel:d.partner.title})))return;
@@ -835,6 +855,6 @@ async function aiScreen(my){
 
 /* ---------- boot ---------- */
 const startTab=new URLSearchParams(location.search).get('tab');
-if(['search','deals','channels'].includes(startTab))S.tab=startTab;
+if(['search','deals','mine','channels'].includes(startTab))S.tab=startTab;
 if(!tg?.initData){content.append(empty('think','Откройте в Telegram','Для доступа к каналам запустите приложение из меню бота.'))}
 else run(load);
