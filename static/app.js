@@ -1,6 +1,6 @@
 'use strict';
 const tg=window.Telegram?.WebApp;
-try{tg?.ready();tg?.expand();tg?.disableVerticalSwipes?.();tg?.setHeaderColor?.('#1b1d18');tg?.setBackgroundColor?.('#1b1d18')}catch{}
+try{tg?.ready();tg?.expand();tg?.disableVerticalSwipes?.();tg?.setHeaderColor?.('#12151e');tg?.setBackgroundColor?.('#12151e')}catch{}
 
 /* ---------- tiny DOM helpers (all dynamic text goes through text nodes) ---------- */
 const h=(tag,props,...kids)=>{
@@ -55,6 +55,43 @@ function bagel(){
   return raw(`<svg viewBox="0 0 ${N} ${N}" shape-rendering="crispEdges" aria-hidden="true">${arcs.map((d,i)=>`<path d="${d}" style="animation-delay:${((i-STEPS)*.1).toFixed(1)}s"/>`).join('')}</svg>`,'bagel');
 }
 const loader=(title,text)=>h('div',{class:'empty loader',role:'status'},bagel(),h('h2',{},title),text&&h('p',{},text));
+
+/* the live background: the page grid with some cells softly lit. Clusters gather at the sides and drift, the middle stays quiet
+   because text lies there. Levels change in steps, a few cells per tick, so it costs next to nothing */
+(function field(){
+  const CELL=25,LIGHT=[0,.035,.075,.1],cv=h('canvas',{id:'field','aria-hidden':'true'}),g=cv.getContext('2d');
+  if(!g)return;
+  document.documentElement.append(cv);   // outside <body>: its zoom would blur the cells
+  const still=matchMedia('(prefers-reduced-motion: reduce)'),lime=getComputedStyle(document.documentElement).getPropertyValue('--lime').trim();
+  let cols=0,rows=0,px=CELL,lit=[],t=Math.random()*500;
+  const rnd=(x,y,z)=>{const s=Math.sin(x*127.1+y*311.7+z*74.7)*43758.5453;return s-Math.floor(s)};
+  const mix=(a,b,k)=>a+(b-a)*k*k*(3-2*k);
+  const noise=(x,y,z)=>{const X=Math.floor(x),Y=Math.floor(y),Z=Math.floor(z),
+    flat=q=>mix(mix(rnd(X,Y,q),rnd(X+1,Y,q),x-X),mix(rnd(X,Y+1,q),rnd(X+1,Y+1,q),x-X),y-Y);return mix(flat(Z),flat(Z+1),z-Z)};
+  const want=(x,y)=>{
+    const side=Math.min(1,Math.abs((x+.5)*CELL/innerWidth*2-1)),v=noise(x/2.6,y/3.4,t)*.72+rnd(x,y,9)*.28-(.8-.34*side*side);
+    return v<=0?0:Math.min(side>.9?3:side>.62?2:1,1+Math.floor(v*14));
+  };
+  const cell=(x,y)=>{const n=lit[y*cols+x];g.clearRect(x*px+1,y*px+1,px-1,px-1);if(n){g.globalAlpha=LIGHT[n];g.fillStyle=lime;g.fillRect(x*px+1,y*px+1,px-1,px-1)}};
+  function fit(){
+    const dpr=Math.min(2,devicePixelRatio||1);px=Math.round(CELL*dpr);cols=Math.ceil(innerWidth/CELL);rows=Math.ceil(innerHeight/CELL);
+    cv.width=cols*px;cv.height=rows*px;cv.style.width=cols*px/dpr+'px';cv.style.height=rows*px/dpr+'px';
+    g.globalAlpha=.04;g.fillStyle='#fff';
+    for(let x=0;x<cols;x++)g.fillRect(x*px,0,1,cv.height);for(let y=0;y<rows;y++)g.fillRect(0,y*px,cv.width,1);
+    lit=Array.from({length:cols*rows},(_,i)=>want(i%cols,Math.floor(i/cols)));
+    for(let i=0;i<lit.length;i++)if(lit[i])cell(i%cols,Math.floor(i/cols));
+  }
+  fit();addEventListener('resize',fit);
+  setInterval(()=>{
+    if(document.hidden||still.matches)return;
+    const hot=document.querySelector('.loader');t+=hot?.07:.018;   // while a search is running the field is livelier
+    for(let i=0;i<lit.length;i++){
+      if(Math.random()>(hot?.3:.12))continue;
+      const x=i%cols,y=Math.floor(i/cols),n=want(x,y);if(n===lit[i])continue;
+      lit[i]+=n>lit[i]?1:-1;cell(x,y);
+    }
+  },130);
+})();
 
 /* wording: comes inside the page (originals from texts.json + admins' edits); {name} marks an inserted value */
 const TEXTS=window.VP_TEXTS||{};
@@ -193,7 +230,7 @@ function factsLine(ch){
 }
 // the business card: who they are, their RT post proudly in the middle, then the rules
 function businessCard(ch,{badge,status,terms,cls='',footer}={}){
-  return h('article',{class:'card glass '+cls},
+  return h('article',{class:'card glass '+cls},h('i',{class:'rim'}),
     h('header',{class:'bc-head'+(ch.photo?'':' with-mascot')},
       h('div',{class:'bc-id'},
         h('div',{class:'bc-badges'},status,badge&&h('span',{class:'badge'},badge),ch.own&&h('span',{class:'badge test'},tx('card.test'))),
@@ -517,7 +554,7 @@ function dealsScreen(){
   if(!mine.length)return [...out,empty('think',tx('deals.empty_title'),tx('deals.empty_text'),btn(tx('search.partner'),'lime',()=>navigate('search'),true))];
   const list=h('div',{class:'stack'});
   for(const d of [...mine].sort((a,b)=>Number(b.incoming&&b.status==='pending')-Number(a.incoming&&a.status==='pending'))){
-    const p=d.partner,card=h('article',{class:'glass card deal fade'},
+    const p=d.partner,card=h('article',{class:'glass card deal fade'},h('i',{class:'rim'}),
       h('div',{class:'head'},h('div',{},h('div',{class:'when'},(d.incoming?tx('deals.incoming'):tx('deals.outgoing'))+(d.auto?' · автопилот':'')+' · '+time(d.created_at)),h('h3',{},d.a_title+' ↔ '+d.b_title)),
         h('span',{class:'pill s-'+d.status+(d.status==='approved'?' on':'')},dealStatus(d))),
       h('div',{class:'muted small'},`${d.a_title}: ${d.a_duration} ч · ${d.b_title}: ${d.b_duration} ч · ПДП партнёра ${fmt(p.subs_count)}`));
@@ -642,7 +679,7 @@ async function shrink(file){
   for(const [side,q] of [[1280,.86],[1280,.72],[1000,.7],[800,.6]]){
     const k=Math.min(1,side/Math.max(img.width,img.height)),cv=document.createElement('canvas');
     cv.width=Math.round(img.width*k);cv.height=Math.round(img.height*k);
-    const ctx=cv.getContext('2d');ctx.fillStyle='#1b1d18';ctx.fillRect(0,0,cv.width,cv.height);ctx.drawImage(img,0,0,cv.width,cv.height);
+    const ctx=cv.getContext('2d');ctx.fillStyle='#12151e';ctx.fillRect(0,0,cv.width,cv.height);ctx.drawImage(img,0,0,cv.width,cv.height);
     const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',q));
     if(blob&&blob.size<=900000)return blob;
   }
