@@ -8,6 +8,10 @@ from schedule import next_allowed,policy_of
 class DomainError(Exception):
     pass
 
+# what a person can switch off, one by one
+NOTIFY=('requests','decisions','posts','cancels','problems','autopilot','edits')
+UNRELIABLE=70   # channels that kept fewer posts than this (percent) go to the end of the search
+
 class Database:
     def __init__(self, pool):
         self.pool = pool
@@ -126,7 +130,11 @@ class Database:
             a=await self.owned(user,cid,c)
             rows=await c.fetch('''SELECT * FROM channels WHERE is_active AND deleted_at IS NULL AND id<>$4 AND ($5 OR owner_id<>$1)
                 AND subs_count >= $2 AND min_subs <= $3 ORDER BY id''',user,a['min_subs'],a['subs_count'],cid,admin)
-            rows=sorted(rows,key=lambda b:(abs(b['subs_count']-a['subs_count']),b['id']))   # closest audience first
+            rated=await self.ratings([b['id'] for b in rows],c)
+            def order(b):   # closest audience first; those who remove posts early go last
+                score=rated.get(b['id'],{}).get('score')
+                return score is not None and score<UNRELIABLE,abs(b['subs_count']-a['subs_count']),b['id']
+            rows=sorted(rows,key=order)
             result=[]
             for b in rows:
                 if await self.eligible(c,a,b,admin=admin):
@@ -168,7 +176,9 @@ class Database:
             a.owner_id AS a_owner,b.owner_id AS b_owner,a.subs_count AS a_subs,b.subs_count AS b_subs,
             a.tags AS a_tags,a.dni_words AS a_dni,a.vp_duration_hours AS a_duration,
             b.vp_duration_hours AS b_duration,a.username AS a_username,a.tg_channel_id AS a_tg,
-            a.promo_post_message_id AS a_promo_mid,b.accept_mode AS b_accept_mode
+            a.promo_post_message_id AS a_promo_mid,b.accept_mode AS b_accept_mode,
+            (d.status='pending' AND a.owner_id=$1) OR (d.status='approved' AND NOT EXISTS(SELECT 1 FROM post_queue q
+              WHERE q.deal_id=d.id AND q.status<>'waiting_publish')) AS cancellable
             FROM vp_deals d JOIN channels a ON a.id=d.channel_a_id JOIN channels b ON b.id=d.channel_b_id
             WHERE a.owner_id=$1 OR b.owner_id=$1 ORDER BY d.created_at DESC LIMIT 100''',user)
 
@@ -293,6 +303,15 @@ class Database:
             AND (channel_a_id=$1 OR channel_b_id=$1) AND NOT EXISTS (SELECT 1 FROM post_queue q WHERE q.deal_id=d.id
             AND q.status IN ('waiting_publish','publishing','published'))""",cid)
 
+    async def open_partners(self,cid):
+        """Who loses a request or a planned publication if this channel disappears right now."""
+        return await self.pool.fetch('''SELECT DISTINCT p.owner_id,p.title FROM vp_deals d
+            JOIN channels me ON me.id=$1
+            JOIN channels p ON p.id=CASE WHEN d.channel_a_id=$1 THEN d.channel_b_id ELSE d.channel_a_id END
+            WHERE (d.channel_a_id=$1 OR d.channel_b_id=$1) AND p.owner_id<>me.owner_id AND p.deleted_at IS NULL
+            AND (d.status='pending' OR (d.status='approved' AND (d.queued_at IS NULL OR EXISTS(
+              SELECT 1 FROM post_queue q WHERE q.deal_id=d.id AND q.status='waiting_publish'))))''',cid)
+
     async def remove_channel(self,cid):
         """Unlink a channel: out of search, requests and autopilot closed. Posts already live elsewhere still get
         deleted on schedule. -> latest time a post of a partner is still due to be removed from this channel."""
@@ -346,6 +365,57 @@ class Database:
     async def profile(self,user):
         return await self.pool.fetchrow('SELECT * FROM users WHERE user_id=$1',user)
 
+    # ---------- notifications ----------
+    async def notify_prefs(self,user):
+        row=await self.pool.fetchrow('SELECT muted,notify_edits FROM user_prefs WHERE user_id=$1',user)
+        return {k:(row['notify_edits'] if k=='edits' else k not in row['muted']) if row else True for k in NOTIFY}
+
+    async def set_notify(self,user,kind,on):
+        if kind not in NOTIFY:
+            raise DomainError('Неизвестный вид уведомлений.')
+        if kind=='edits':
+            return await self.set_notify_edits(user,on)
+        await self.pool.execute('''INSERT INTO user_prefs(user_id,muted) VALUES($1,CASE WHEN $3 THEN '{}'::text[] ELSE ARRAY[$2::text] END)
+            ON CONFLICT(user_id) DO UPDATE SET muted=CASE WHEN $3 THEN array_remove(user_prefs.muted,$2::text)
+              ELSE array_append(array_remove(user_prefs.muted,$2::text),$2::text) END''',user,kind,on)
+
+    # ---------- reliability: how often a channel kept the partner's post to the end ----------
+    async def ratings(self,ids,conn=None):
+        """-> {channel_id: {'ok','broken','score'}} for channels that have hosted something."""
+        if not ids: return {}
+        rows=await (conn or self.pool).fetch('''SELECT target_channel_id AS id,count(*) FILTER (WHERE status='deleted') AS ok,
+              count(*) FILTER (WHERE removed_early_at IS NOT NULL AND NOT excused) AS broken
+            FROM post_queue WHERE target_channel_id=ANY($1::bigint[]) GROUP BY 1''',list(ids))
+        return {r['id']:{'ok':r['ok'],'broken':r['broken'],'score':100*r['ok']//(r['ok']+r['broken'])}
+                for r in rows if r['ok']+r['broken']}
+
+    async def rating(self,cid):
+        return (await self.ratings([cid])).get(cid)
+
+    async def excuse(self,cid):
+        """Admin: the early removals recorded so far do not count (a mistake, an agreement of both sides)."""
+        await self.pool.execute('UPDATE post_queue SET excused=true WHERE target_channel_id=$1 AND removed_early_at IS NOT NULL',cid)
+
+    async def release_post(self,user,job_id):
+        """The partner removed our post early: their post may leave our channel right away, without any penalty."""
+        done=await self.pool.fetchval('''UPDATE post_queue q SET scheduled_delete_at=now() FROM channels c
+            WHERE q.id=$1 AND c.id=q.target_channel_id AND c.owner_id=$2 AND q.status='published'
+            AND EXISTS(SELECT 1 FROM post_queue o WHERE o.deal_id=q.deal_id AND o.id<>q.id AND o.removed_early_at IS NOT NULL)
+            RETURNING q.id''',job_id,user)
+        if not done:
+            raise DomainError('Этот пост уже снят или снять его раньше срока нельзя.')
+
+    # ---------- texts of the Mini App edited by admins ----------
+    async def ui_texts(self):
+        return {r['key']:r['value'] for r in await self.pool.fetch('SELECT key,value FROM ui_texts')}
+
+    async def set_ui_text(self,admin,key,value):
+        """None = back to the original wording."""
+        if value is None:
+            return await self.pool.execute('DELETE FROM ui_texts WHERE key=$1',key)
+        await self.pool.execute('''INSERT INTO ui_texts(key,value,updated_by) VALUES($1,$2,$3) ON CONFLICT(key)
+            DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=now()''',key,value,admin)
+
     # ---------- edited RT posts ----------
     async def notify_edits(self,user):
         v=await self.pool.fetchval('SELECT notify_edits FROM user_prefs WHERE user_id=$1',user)
@@ -364,19 +434,25 @@ class Database:
             WHERE (d.channel_a_id=$1 OR d.channel_b_id=$1) AND d.status IN ('pending','approved') AND p.deleted_at IS NULL''',cid)
 
     async def cancel_deal(self,user,did):
-        """Either side may cancel an accepted deal until its first post has gone out."""
+        """The requester may withdraw an unanswered request; either side may cancel an accepted deal until its
+        first post has gone out. -> the deal as it was before."""
         async with self.pool.acquire() as c,c.transaction():
             await c.execute('SELECT pg_advisory_xact_lock(81002)')
             d=await c.fetchrow('SELECT * FROM vp_deals WHERE id=$1 FOR UPDATE',did)
-            if not d or d['status']!='approved':
+            if not d or d['status'] not in ('pending','approved'):
                 raise DomainError('ВП уже завершён или отменён.')
-            mine=await c.fetchval('SELECT count(*) FROM channels WHERE id IN ($2,$3) AND owner_id=$1',user,d['channel_a_id'],d['channel_b_id'])
+            mine={r['id'] for r in await c.fetch('SELECT id FROM channels WHERE id IN ($2,$3) AND owner_id=$1',user,d['channel_a_id'],d['channel_b_id'])}
             if not mine:
                 raise DomainError('Это не ваш ВП.')
+            if d['status']=='pending' and d['channel_a_id'] not in mine:
+                raise DomainError('Входящую заявку можно принять или отклонить.')
             if await c.fetchval("SELECT EXISTS(SELECT 1 FROM post_queue WHERE deal_id=$1 AND status IN ('publishing','published'))",did):
                 raise DomainError('Публикация уже началась — отменить нельзя.')
             await c.execute("UPDATE post_queue SET status='failed',error='Cancelled by owner' WHERE deal_id=$1 AND status='waiting_publish'",did)
             await c.execute("UPDATE vp_deals SET status='cancelled',completed_at=now() WHERE id=$1",did)
+            if d['channel_a_id'] in mine:   # own change of mind = a skip: the pair stays reachable through "skipped earlier"
+                await c.execute("""UPDATE swipes SET action='dislike',created_at=now() WHERE from_channel_id=$1 AND to_channel_id=$2
+                    AND action='like'""",d['channel_a_id'],d['channel_b_id'])
             return d
 
     # ---------- AI moderation ----------

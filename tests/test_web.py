@@ -173,9 +173,14 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.call(8,'POST',f'/channels/{cid}/report'))[1]['duplicate'])
         self.bot.send_message.assert_not_awaited()                                          # no spam to admins
     async def test_prefs(self):
-        self.assertTrue((await self.call(7,'GET','/me'))[1]['notify_edits'])
-        await self.call(7,'POST','/prefs',{'notify_edits':False})
-        self.assertFalse((await self.call(7,'GET','/me'))[1]['notify_edits'])
+        self.assertTrue(all((await self.call(7,'GET','/me'))[1]['notify'].values()))
+        for kind in ('edits','decisions'):
+            self.assertEqual((await self.call(7,'POST','/prefs',{'kind':kind,'on':False}))[0],200)
+        got=(await self.call(7,'GET','/me'))[1]['notify']
+        self.assertEqual({k for k,v in got.items() if not v},{'edits','decisions'})
+        await self.call(7,'POST','/prefs',{'kind':'decisions','on':True})
+        self.assertTrue((await self.call(7,'GET','/me'))[1]['notify']['decisions'])
+        self.assertEqual((await self.call(7,'POST','/prefs',{'kind':'nope','on':True}))[0],400)
 
     async def test_ai_admin_window(self):
         self.assertEqual((await self.call(7,'GET','/admin/ai'))[0],409)

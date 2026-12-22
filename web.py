@@ -4,9 +4,10 @@ import hashlib
 import json
 import logging
 import mimetypes
+import re
 from pathlib import Path
 from aiohttp import web
-from database import DomainError
+from database import DomainError,NOTIFY
 from auth import validate_init
 from matching import parse_words
 from linkpreview import fetch_image
@@ -15,7 +16,7 @@ from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 from autopilot import next_slot
 from ai import AIError
 from schedule import when_text
-from telegram_service import send_report,notify,send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
+from telegram_service import send_report,notify,drop_channel,ban_user,cancel_and_tell,send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
 from aiogram.exceptions import TelegramAPIError,TelegramBadRequest
 
 log=logging.getLogger(__name__)
@@ -27,7 +28,7 @@ def response(value,status=200):
 EMOJI={}   # custom emoji id -> {'t':'img'|'video','u':data URL}
 PHOTOS={}  # file_id -> (bytes, content_type); small in-memory cache for card backgrounds
 
-def public(ch,user=None,owners=None):
+def public(ch,user=None,owners=None,ratings=None):
     d={k:ch[k] for k in ('id','title','username','subs_count','tags','dni_words','min_subs','vp_duration_hours','post_interval_minutes','is_active')}
     pic=ch['banner_hash'] or ch['promo_photo_id'] or ch['promo_link']
     ents=ch['promo_entities']
@@ -35,6 +36,7 @@ def public(ch,user=None,owners=None):
              rt_entities=json.loads(ents) if isinstance(ents,str) else (ents or []),rt_synced=ents is not None,
              photo=hashlib.md5(pic.encode()).hexdigest()[:10] if pic else None,
              banner=ch['banner_hash'] is not None,
+             rating=(ratings or {}).get(ch['id']),
              own=user is not None and ch['owner_id']==user,show_owner=ch['show_owner'],admin=owner_card(ch,owners),
              auto='auto_enabled' in ch.keys() and bool(ch['auto_enabled']),
              policy={'mode':ch['accept_mode'],'days':list(ch['window_days']),'from':ch['window_from'].strftime('%H:%M'),
@@ -49,7 +51,8 @@ def owner_card(ch,owners):
 
 async def pubs(r,rows):
     owners=await r.app['db'].owners(rows)
-    return [public(x,r['user'],owners) for x in rows]
+    ratings=await r.app['db'].ratings([x['id'] for x in rows])
+    return [public(x,r['user'],owners,ratings) for x in rows]
 
 def parse_policy(p):
     """Client policy dict -> validated tuple (mode, days, from, to, tz)."""
@@ -106,13 +109,13 @@ async def api_auth(req,handler):
 async def me(r):
     cfg=r.app['config']
     return response({'id':r['user'],'bot':r.app.get('bot_username'),'admin_available':r['user'] in cfg.admin_ids,
-                     'admin_mode':await admin_flag(r),'notify_edits':await r.app['db'].notify_edits(r['user'])})
+                     'admin_mode':await admin_flag(r),'notify':await r.app['db'].notify_prefs(r['user'])})
 
 async def prefs(r):
     d=await r.json()
-    if type(d['notify_edits']) is not bool: raise ValueError()
-    await r.app['db'].set_notify_edits(r['user'],d['notify_edits'])
-    return response({'notify_edits':d['notify_edits']})
+    if d['kind'] not in NOTIFY or type(d['on']) is not bool: raise ValueError()
+    await r.app['db'].set_notify(r['user'],d['kind'],d['on'])
+    return response({'notify':await r.app['db'].notify_prefs(r['user'])})
 
 async def report(r):
     db=r.app['db']
@@ -162,7 +165,7 @@ async def swipe(r):
     data=await r.json()
     result=await r.app['db'].swipe(r['user'],int(r.match_info['cid']),int(data['target']),data['action'],await admin_flag(r),
                                    data.get('revive') is True)
-    await send_request(r.app['bot'],result,r.app['config'].public_url+'/?tab=deals')
+    await send_request(r.app['bot'],r.app['db'],result,r.app['config'].public_url+'/?tab=deals')
     return response({'ok':True})
 
 async def admin_ai(r):
@@ -302,8 +305,9 @@ async def get_autopilot(r):
     view=autopilot_view(ap) if ap else {'enabled':False,'weekdays':[3],'time':'17:00','tz':None,'quota':5,'gap':30,'next_run':None}
     deals=await db.auto_deals(cid)
     owners=await db.owners(deals)
-    view['ready']=[dict(public(x,r['user'],owners),deal_id=x['deal_id']) for x in deals if x['status']=='approved']
-    view['waiting']=[dict(public(x,r['user'],owners),deal_id=x['deal_id']) for x in deals if x['status']=='pending']
+    ratings=await db.ratings([x['id'] for x in deals])
+    view['ready']=[dict(public(x,r['user'],owners,ratings),deal_id=x['deal_id']) for x in deals if x['status']=='approved']
+    view['waiting']=[dict(public(x,r['user'],owners,ratings),deal_id=x['deal_id']) for x in deals if x['status']=='pending']
     return response(view)
 
 async def put_autopilot(r):
@@ -340,8 +344,10 @@ async def deals(r):
     chans={x['id']:x for x in await db.pool.fetch('SELECT * FROM channels WHERE id=ANY($1)',
         list({i for d in rows for i in (d['channel_a_id'],d['channel_b_id'])}))}
     owners=await db.owners(list(chans.values()))
+    ratings=await db.ratings(list(chans))
     posts={}
-    for p in await db.pool.fetch('''SELECT q.deal_id,q.status,q.scheduled_publish_at,q.published_at,q.scheduled_delete_at,ch.title
+    for p in await db.pool.fetch('''SELECT q.deal_id,q.status,q.scheduled_publish_at,q.published_at,q.scheduled_delete_at,ch.title,
+        q.removed_early_at
         FROM post_queue q JOIN channels ch ON ch.id=q.target_channel_id WHERE deal_id=ANY($1) ORDER BY q.id''',[d['id'] for d in rows]):
         posts.setdefault(p['deal_id'],[]).append({k:v for k,v in p.items() if k!='deal_id'})
     results=[]
@@ -349,10 +355,13 @@ async def deals(r):
         incoming=d['b_owner']==r['user']
         item={k:d[k] for k in ('id','status','a_title','b_title','a_duration','b_duration','created_at')}
         # partner = the other side of the deal; for incoming requests it is the candidate (channel A)
-        item.update(auto=d['auto'],queued=d['queued_at'] is not None,incoming=incoming,partner=public(chans[d['channel_a_id' if incoming else 'channel_b_id']],r['user'],owners),
+        item.update(cancellable=d['cancellable'],auto=d['auto'],queued=d['queued_at'] is not None,incoming=incoming,partner=public(chans[d['channel_a_id' if incoming else 'channel_b_id']],r['user'],owners,ratings),
                     mine=public(chans[d['channel_b_id' if incoming else 'channel_a_id']],r['user']),posts=posts.get(d['id'],[]))
         results.append(item)
     return response(results)
+
+async def cancel_deal(r):
+    return response({'ok':True,'was':await cancel_and_tell(r.app['bot'],r.app['db'],r['user'],int(r.match_info['did']))})
 
 async def decision(r):
     data=await r.json()
@@ -361,8 +370,9 @@ async def decision(r):
     if data.get('at'):
         at=datetime.fromisoformat(str(data['at']).replace('Z','+00:00'))
         if at.tzinfo is None or at>datetime.now(timezone.utc)+timedelta(days=90): raise ValueError()
-    a,b,accepted,auto,times=await r.app['db'].decide(r['user'],int(r.match_info['did']),data['accept'],await admin_flag(r),at)
-    await send_decision(r.app['bot'],a,b,accepted,auto,times,postponed=at is not None)
+    did=int(r.match_info['did'])
+    a,b,accepted,auto,times=await r.app['db'].decide(r['user'],did,data['accept'],await admin_flag(r),at)
+    await send_decision(r.app['bot'],r.app['db'],did,a,b,accepted,auto,times,postponed=at is not None)
     when=None
     if accepted and not auto: when=when_text(times[b['id']],b['tz'])
     return response({'ok':True,'when':when,'auto':bool(auto)})
@@ -406,7 +416,7 @@ async def delete_channel(r):
     db=r.app['db']
     cid=int(r.match_info['cid'])
     await db.owned(r['user'],cid)
-    until=await db.remove_channel(cid)
+    until=await drop_channel(r.app['bot'],db,cid)
     return response({'ok':True,'keep_bot_until':until})
 
 def require_admin(r):
@@ -420,8 +430,9 @@ async def admin_overview(r):
     require_admin(r)
     channels,stats,banned=await r.app['db'].overview()
     rows=[]
+    ratings=await r.app['db'].ratings([c['id'] for c in channels])
     for c in channels:
-        d=public(c,r['user'])
+        d=public(c,r['user'],None,ratings)
         d.update(owner=person({'first_name':c['o_first'],'last_name':c['o_last'],'username':c['o_username']},c['owner_id']),
                  deals=c['deals_total'],reports=c['reports_total'],rt_text=(c['promo_text'] or '')[:160],rt_entities=[])
         rows.append(d)
@@ -432,7 +443,7 @@ async def admin_delete_channel(r):
     db=r.app['db']
     ch=await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1 AND deleted_at IS NULL',int(r.match_info['cid']))
     if not ch: raise DomainError('Визитка не найдена.')
-    await db.remove_channel(ch['id'])
+    await drop_channel(r.app['bot'],db,ch['id'])
     await notify(r.app['bot'],ch['owner_id'],f"Администратор удалил визитку «{ch['title']}» из бота.")
     return response({'ok':True})
 
@@ -442,8 +453,40 @@ async def admin_ban(r):
     uid,banned=int(d['user_id']),d['banned']
     if type(banned) is not bool or uid<=0: raise ValueError()
     if uid in r.app['config'].admin_ids: raise DomainError('Администратора заблокировать нельзя.')
-    await r.app['db'].ban(r['user'],uid,banned)
+    if banned: await ban_user(r.app['bot'],r.app['db'],r['user'],uid)
+    else: await r.app['db'].ban(r['user'],uid,False)
     return response({'ok':True})
+
+async def admin_excuse(r):
+    require_admin(r)
+    await r.app['db'].excuse(int((await r.json())['channel']))
+    return response({'ok':True})
+
+# ---------- wording of the Mini App: originals live in texts.json, admins' versions in the database ----------
+CATALOG=json.loads((STATIC/'texts.json').read_text('utf-8'))
+SLOT=re.compile(r'\{(\w+)\}')
+VERSION=hashlib.md5(b''.join((STATIC/f).read_bytes() for f in ('app.js','style.css'))).hexdigest()[:10]
+
+async def admin_texts(r):
+    require_admin(r)
+    return response({'groups':CATALOG['groups'],'defaults':CATALOG['texts'],'changed':await r.app['db'].ui_texts()})
+
+async def admin_set_text(r):
+    require_admin(r)
+    d=await r.json()
+    key,value=d['key'],d.get('value')
+    if key not in CATALOG['texts']: raise DomainError('Такого текста нет.')
+    original=CATALOG['texts'][key]
+    if value is not None:
+        value=str(value).replace('\r\n','\n').strip()
+        if not value or value==original: value=None
+    if value is not None:
+        if len(value)>1000: raise DomainError('Слишком длинный текст: не больше 1000 символов.')
+        need=set(SLOT.findall(original))
+        if set(SLOT.findall(value))!=need:
+            raise DomainError('Оставьте вставки в фигурных скобках как есть: '+', '.join('{%s}'%x for x in sorted(need)) if need else 'В этом тексте не может быть вставок в фигурных скобках.')
+    await r.app['db'].set_ui_text(r['user'],key,value)
+    return response({'key':key,'value':value or original,'changed':value is not None})
 
 def routes(app):
     app.router.add_get('/',index)
@@ -478,6 +521,19 @@ def routes(app):
     app.router.add_put('/api/channels/{cid}/policy',put_policy)
     app.router.add_get('/api/deals',deals)
     app.router.add_post('/api/deals/{did}/decision',decision)
+    app.router.add_post('/api/deals/{did}/cancel',cancel_deal)
+    app.router.add_post('/api/admin/excuse',admin_excuse)
+    app.router.add_get('/api/admin/texts',admin_texts)
+    app.router.add_put('/api/admin/texts',admin_set_text)
 
 async def index(r):
-    return web.FileResponse(STATIC/'index.html',headers={'Cache-Control':'no-store'})
+    """The page comes with its wording inside: no extra request and no flash of the original text."""
+    texts=dict(CATALOG['texts'])
+    try:
+        texts.update((k,v) for k,v in (await r.app['db'].ui_texts()).items() if k in texts)
+    except Exception:
+        log.exception('Could not read the edited texts, showing the originals')
+    data=json.dumps(texts,ensure_ascii=False).replace('<','\\u003c')   # nothing in a text can close the script tag
+    page=(STATIC/'index.html').read_text('utf-8')
+    page=re.sub(r'/static/(app\.js|style\.css)',lambda m:f'{m.group(0)}?v={VERSION}',page)   # a new release is never served from an old cache
+    return web.Response(text=page.replace('/*TEXTS*/{}',data,1),content_type='text/html',headers={'Cache-Control':'no-store'})

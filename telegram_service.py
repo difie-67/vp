@@ -1,6 +1,6 @@
 import logging
 import re
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, LinkPreviewOptions, WebAppInfo
 from database import DomainError
 from schedule import when_text
@@ -24,8 +24,14 @@ def post_url(ch):
     cid=str(ch['tg_channel_id'])
     return f"https://t.me/c/{cid[4:] if cid.startswith('-100') else abs(int(cid))}/{ch['promo_post_message_id']}"
 
-def card(ch):
+def rating_text(r):
+    """Reliability line of a card; None = has not hosted anybody's post yet."""
+    if not r: return 'новый канал, завершённых ВП ещё нет'
+    return f"{r['score']}% (додержано постов: {r['ok']}, снято раньше срока: {r['broken']})"
+
+def card(ch,rating=False):
     return (f"{ch['title']}\nПДП: {ch['subs_count']} · порог: {ch['min_subs']}\n"
+            +('' if rating is False else f"Надёжность: {rating_text(rating)}\n")+
             f"DNI: {', '.join(ch['dni_words']) or '—'}\n"
             f"Размещение чужого поста: {ch['vp_duration_hours']} ч\n"
             f"РТ-пост: {post_url(ch)}")[:3500]
@@ -46,6 +52,55 @@ async def notify(bot,user,text,markup=None):
         await bot.send_message(user,text,reply_markup=markup,link_preview_options=LinkPreviewOptions(is_disabled=True))
     except TelegramAPIError:
         log.warning('Notification not delivered to %s',user)
+
+async def tell(bot,db,user,kind,text,markup=None):
+    """A notification the person may have switched off (kinds: database.NOTIFY)."""
+    if (await db.notify_prefs(user))[kind]:
+        await notify(bot,user,text,markup)
+
+async def post_alive(bot,chat_id,message_id):
+    """Is our published post still in the channel? True / False / None (could not find out).
+    The Bot API has no "get message", so we ask for an edit that cannot change anything: a post without buttons is
+    asked to stay without buttons. Telegram answers "not modified" / "can't be edited" when the post exists and
+    "message to edit not found" when it does not."""
+    try:
+        await bot.edit_message_reply_markup(chat_id=chat_id,message_id=message_id,reply_markup=None)
+        return True
+    except TelegramBadRequest as e:
+        text=str(e).lower()
+        if 'message to edit not found' in text or 'message_id_invalid' in text: return False
+        if 'not modified' in text or "can't be edited" in text: return True
+    except TelegramRetryAfter:
+        raise
+    except TelegramAPIError:
+        pass
+    return None
+
+async def drop_channel(bot,db,cid):
+    """Remove a channel and tell the partners whose requests or planned posts went with it."""
+    title=await db.pool.fetchval('SELECT title FROM channels WHERE id=$1',cid)
+    partners=await db.open_partners(cid)
+    until=await db.remove_channel(cid)
+    for p in partners:
+        await tell(bot,db,p['owner_id'],'cancels',f"Канал «{title}» больше не участвует в боте: заявки и ещё не вышедшие публикации с вашим «{p['title']}» отменены.")
+    return until
+
+async def ban_user(bot,db,admin,user):
+    for ch in await db.channels(user):
+        await drop_channel(bot,db,ch['id'])
+    await db.ban(admin,user,True)
+
+async def cancel_and_tell(bot,db,user,did):
+    """-> what was cancelled: 'pending' (request withdrawn) or 'approved'."""
+    d=await db.cancel_deal(user,did)
+    a,b=[await db.pool.fetchrow('SELECT id,owner_id,title FROM channels WHERE id=$1',d[k]) for k in ('channel_a_id','channel_b_id')]
+    mine,other=(a,b) if a['owner_id']==user else (b,a)
+    if other['owner_id']!=user:
+        if d['status']=='pending':
+            await tell(bot,db,other['owner_id'],'requests',f"«{mine['title']}» отозвал заявку на ВП с вашим каналом «{other['title']}».")
+        else:
+            await tell(bot,db,other['owner_id'],'cancels',f"«{mine['title']}» отменил ВП с вашим каналом «{other['title']}». Посты не выйдут ни у вас, ни у них.")
+    return d['status']
 
 async def inspect_channel(bot,chat_id,user):
     chat=await bot.get_chat(chat_id)
@@ -109,15 +164,15 @@ async def fetch_promo(bot,user,chat_id,message_id):
         pass
     return extract_promo(m)
 
-async def send_request(bot,result,app_url=None,note=None):
+async def send_request(bot,db,result,app_url=None,note=None):
     if result:
         d,a,b=result
         decision=[('✅ Принять',f"decision:{d['id']}:yes")]+([('⏰ Отложить',f"later:{d['id']}")] if b['accept_mode']=='asap' else [])+[('❌ Отклонить',f"decision:{d['id']}:no")]
         rows=[decision,
               [link_button('Открыть РТ-пост',post_url(a))]]
         if app_url: rows.append([app_button('Открыть в приложении',app_url)])
-        text=f"Входящая заявка ВП для «{b['title']}»\n\n"+card(a)+(f"\n\n{note}" if note else '')
-        await notify(bot,b['owner_id'],text,keyboard(*rows))
+        text=f"Входящая заявка ВП для «{b['title']}»\n\n"+card(a,await db.rating(a['id']))+(f"\n\n{note}" if note else '')
+        await tell(bot,db,b['owner_id'],'requests',text,keyboard(*rows))
 
 def soon(t):
     from datetime import datetime,timezone,timedelta
@@ -126,26 +181,28 @@ def soon(t):
 def at_text(t,tz):
     return 'сразу' if soon(t) else when_text(t,tz)
 
-async def send_decision(bot,a,b,accepted,auto=False,times=None,postponed=False):
+async def send_decision(bot,db,did,a,b,accepted,auto=False,times=None,postponed=False):
     """Tell the requester (channel A) what happened and exactly when posts go live."""
     tz=a['tz']
+    undo=keyboard([('🚫 Отменить ВП',f"cancel:{did}")])
     if not accepted:
-        return await notify(bot,a['owner_id'],f"ВП с «{b['title']}» отклонён.")
+        tail=' Автопилот продолжит поиск.' if auto else ' Другие каналы ждут в поиске.'
+        return await tell(bot,db,a['owner_id'],'decisions',f"❌ «{b['title']}» отклонил заявку на ВП с вашим каналом «{a['title']}».{tail}")
     if auto:
         slot=(times or {}).get('slot')
         when=f" Публикации — в ближайший слот автопилота ({when_text(slot,tz)})." if slot else ' Публикации — в слот автопилота.'
-        return await notify(bot,a['owner_id'],f"«{b['title']}» принял заявку автопилота.{when}")
+        return await tell(bot,db,a['owner_id'],'decisions',f"✅ «{b['title']}» принял заявку автопилота.{when}",undo)
     mine,theirs=times[a['id']],times[b['id']]
-    lines=[f"«{b['title']}» принял вашу заявку на ВП."]
+    lines=[f"✅ «{b['title']}» принял вашу заявку на ВП."]
     if postponed:
         lines.append(f"Они отложили публикацию: ваш пост у них — {at_text(theirs,tz)}, их пост у вас — {at_text(mine,tz)}. Поставил в очередь.")
     else:
         lines.append(f"Ваш пост у них выйдет {at_text(theirs,tz)}, их пост у вас — {at_text(mine,tz)} (по расписанию вашего канала). Всё в очереди, ничего делать не нужно.")
-    await notify(bot,a['owner_id'],' '.join(lines))
+    await tell(bot,db,a['owner_id'],'decisions',' '.join(lines),undo)
 
-async def send_release(bot,deal,a,b,times):
+async def send_release(bot,db,deal,a,b,times):
     """Autopilot slot reached: tell the partner exactly when both posts go live."""
-    await notify(bot,b['owner_id'],f"ВП с «{a['title']}» (автопилот): их пост у вас выйдет {at_text(times[b['id']],b['tz'])}, "
+    await tell(bot,db,b['owner_id'],'posts',f"ВП с «{a['title']}» (автопилот): их пост у вас выйдет {at_text(times[b['id']],b['tz'])}, "
                                     f"ваш пост у них — {at_text(times[a['id']],b['tz'])}. Всё в очереди.")
 
 async def backfill_previews(db,bot,pause=0.6):
@@ -203,7 +260,7 @@ async def notify_post_edited(bot,db,ch):
             continue
         buttons=[[link_button('Открыть РТ-пост',post_url(ch))]]
         if row['status']=='pending':
-            if row['acceptor']: buttons.append([('❌ Отклонить заявку',f"decision:{row['deal_id']}:no")])
+            buttons.append([('❌ Отклонить заявку',f"decision:{row['deal_id']}:no") if row['acceptor'] else ('↩️ Отозвать заявку',f"cancel:{row['deal_id']}")])
         elif row['cancellable']:
             buttons.append([('🚫 Отменить ВП',f"cancel:{row['deal_id']}")])
         buttons.append([('🔕 Не уведомлять об изменениях','edits:off')])

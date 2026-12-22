@@ -4,7 +4,7 @@ import logging
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from database import DomainError
-from telegram_service import send_request,notify,send_release
+from telegram_service import send_request,tell,send_release
 
 log=logging.getLogger(__name__)
 DAYS=('пн','вт','ср','чт','пт','сб','вс')
@@ -51,8 +51,12 @@ class Autopilot:
             await db.pool.execute('UPDATE autopilot SET next_run=$2 WHERE channel_id=$1',cid,slot)
         if not ap['is_active']:
             return
-        await db.pool.execute('''UPDATE vp_deals SET status='cancelled',decided_at=now() WHERE auto AND channel_a_id=$1
-            AND status='pending' AND created_at<now()-$2::interval''',cid,PENDING_TTL)
+        silent=await db.pool.fetch('''UPDATE vp_deals d SET status='cancelled',decided_at=now() FROM channels b WHERE d.auto
+            AND d.channel_a_id=$1 AND d.status='pending' AND d.created_at<now()-$2::interval AND b.id=d.channel_b_id
+            RETURNING b.title''',cid,PENDING_TTL)
+        if silent:
+            names=', '.join(f"«{x['title']}»" for x in silent[:10])+(' и другие' if len(silent)>10 else '')
+            await tell(self.bot,db,ap['owner_id'],'decisions',f"Автопилот «{ap['title']}»: за 3 дня не ответили {names}. Заявки сняты, ищу других.")
         need=ap['quota']-len(await db.auto_deals(cid))
         if need<=0:
             return
@@ -70,12 +74,12 @@ class Autopilot:
                 result=await db.swipe(owner,cid,b['id'],'like',admin,auto=True)
             except DomainError:
                 continue
-            await send_request(self.bot,result,self.app_url,note)
+            await send_request(self.bot,db,result,self.app_url,note)
 
     async def release(self,ap,slot):
         released=await self.db.release_auto(ap['channel_id'],slot,ap['gap_minutes'])
         for d,a,b,times in released:
-            await send_release(self.bot,d,a,b,times)
+            await send_release(self.bot,self.db,d,a,b,times)
         n,q=len(released),ap['quota']
         if not n:
             text=f"Автопилот «{ap['title']}»: к слоту ни один партнёр не подтвердил ВП. Продолжаю поиск к следующему слоту."
@@ -84,4 +88,4 @@ class Autopilot:
                   f"и продолжаю поиск к следующему слоту.")
         else:
             text=f"Автопилот «{ap['title']}»: норма выполнена ({n} из {q}). Публикую партнёров с шагом {ap['gap_minutes']} мин."
-        await notify(self.bot,ap['owner_id'],text)
+        await tell(self.bot,self.db,ap['owner_id'],'autopilot',text)

@@ -45,7 +45,8 @@ async def startup(app):
     bot=app['bot']
     app['bot_username']=(await bot.get_me()).username
     await bot.set_my_commands([BotCommand(command='start',description='Открыть меню'),
-          BotCommand(command='add',description='Добавить канал'),BotCommand(command='cancel',description='Отменить действие')])
+          BotCommand(command='add',description='Добавить канал'),BotCommand(command='notify',description='Настроить уведомления'),
+          BotCommand(command='cancel',description='Отменить действие')])
     await bot.set_webhook(config.public_url+'/webhook',secret_token=config.webhook_secret,
                           allowed_updates=app['dp'].resolve_used_update_types(),max_connections=10)
     worker=Worker(db,bot,config.post_mode)
@@ -54,6 +55,7 @@ async def startup(app):
         app['moderator']=Moderator(db,OpenRouter(config.openrouter_key,config.ai_model))
     scheduler=AsyncIOScheduler(timezone='UTC')
     scheduler.add_job(worker.tick,'interval',seconds=60,max_instances=1,coalesce=True,misfire_grace_time=60)
+    scheduler.add_job(worker.watch,'interval',seconds=120,max_instances=1,coalesce=True)
     scheduler.add_job(worker.refresh,'interval',minutes=10,max_instances=1,coalesce=True)
     app['autopilot']=Autopilot(db,bot,config.public_url+'/?tab=deals',config.admin_ids,app['moderator'])
     scheduler.add_job(app['autopilot'].tick,'interval',seconds=90,max_instances=1,coalesce=True)
