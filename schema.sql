@@ -115,3 +115,15 @@ CREATE TABLE IF NOT EXISTS ai_log (
  id BIGSERIAL PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), model TEXT, seconds REAL,
  ok BOOLEAN NOT NULL, note TEXT, reasoning TEXT, answer TEXT
 );
+-- kinds of notifications a person switched off (edits keep their own column)
+ALTER TABLE user_prefs ADD COLUMN IF NOT EXISTS muted TEXT[] NOT NULL DEFAULT '{}';
+-- watching published posts: last look, last time seen alive, first miss, confirmed early removal
+ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ;
+ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS seen_at TIMESTAMPTZ;
+ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS missing_since TIMESTAMPTZ;
+ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS removed_early_at TIMESTAMPTZ;
+ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS excused BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS queue_target ON post_queue(target_channel_id);
+CREATE TABLE IF NOT EXISTS ui_texts (
+ key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_by BIGINT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
