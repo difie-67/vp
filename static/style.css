@@ -5,21 +5,18 @@
 @font-face{font-family:Mono;src:url(fonts/jetbrains-mono-latin-500-normal.woff2) format('woff2');font-weight:500;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+2074,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 @font-face{font-family:Mono;src:url(fonts/jetbrains-mono-latin-700-normal.woff2) format('woff2');font-weight:700;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+2074,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 
+@font-face{font-family:Head;src:url(fonts/handjet-cyrillic-600-normal.woff2) format('woff2');font-weight:600;font-display:swap;unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:Head;src:url(fonts/handjet-latin-600-normal.woff2) format('woff2');font-weight:600;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+2074,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 :root{
   color-scheme:dark;
-  --bg:#12151e;--bg-2:#191d28;--line:rgba(255,255,255,.09);--line-2:rgba(255,255,255,.17);
-  --cream:#f4f2ee;--text:#dcdfe8;--muted:#a2a8b8;
-  --lime:#c7ff1f;--lime-deep:#7d9f0c;--ink:#10130a;--peri:#a9b4fb;--red:#ff7a5c;
+  --bg:#171a16;--bg-2:#1f231d;--line:rgba(255,255,255,.09);--line-2:rgba(255,255,255,.17);
+  --cream:#f4f6df;--text:#dfe3d2;--muted:#a5ab95;
+  --lime:#c7ff1f;--lime-deep:#7d9f0c;--ink:#10130a;--pale:#e6f0a6;--red:#ff7a5c;
   --glass:rgba(255,255,255,.055);
-  --key:#282d3d;--dock:rgba(34,38,54,.78);--smoke:rgba(28,32,46,.52);
-  --sheen:radial-gradient(90% 60% at 4% -6%,rgba(255,255,255,.15),transparent 60%),radial-gradient(80% 45% at 100% 104%,rgba(169,180,251,.14),transparent 65%);
-  --rim:linear-gradient(160deg,rgba(255,226,196,.6),rgba(255,255,255,.14) 35%,rgba(255,255,255,.09) 70%,rgba(169,180,251,.55));
-  /* pixel contour: corners cut in two 4px steps */
-  --step:polygon(0 8px,4px 8px,4px 4px,8px 4px,8px 0,calc(100% - 8px) 0,calc(100% - 8px) 4px,calc(100% - 4px) 4px,calc(100% - 4px) 8px,100% 8px,100% calc(100% - 8px),calc(100% - 4px) calc(100% - 8px),calc(100% - 4px) calc(100% - 4px),calc(100% - 8px) calc(100% - 4px),calc(100% - 8px) 100%,8px 100%,8px calc(100% - 4px),4px calc(100% - 4px),4px calc(100% - 8px),0 calc(100% - 8px),0 8px);
-  --step-line:polygon(evenodd,0 8px,4px 8px,4px 4px,8px 4px,8px 0,calc(100% - 8px) 0,calc(100% - 8px) 4px,calc(100% - 4px) 4px,calc(100% - 4px) 8px,100% 8px,100% calc(100% - 8px),calc(100% - 4px) calc(100% - 8px),calc(100% - 4px) calc(100% - 4px),calc(100% - 8px) calc(100% - 4px),calc(100% - 8px) 100%,8px 100%,8px calc(100% - 4px),4px calc(100% - 4px),4px calc(100% - 8px),0 calc(100% - 8px),0 8px,2px 10px,6px 10px,6px 6px,10px 6px,10px 2px,calc(100% - 10px) 2px,calc(100% - 10px) 6px,calc(100% - 6px) 6px,calc(100% - 6px) 10px,calc(100% - 2px) 10px,calc(100% - 2px) calc(100% - 15px),calc(100% - 6px) calc(100% - 15px),calc(100% - 6px) calc(100% - 11px),calc(100% - 10px) calc(100% - 11px),calc(100% - 10px) calc(100% - 7px),10px calc(100% - 7px),10px calc(100% - 11px),6px calc(100% - 11px),6px calc(100% - 15px),2px calc(100% - 15px),2px 10px,0 8px);
-  --step-rim:polygon(evenodd,0 8px,4px 8px,4px 4px,8px 4px,8px 0,calc(100% - 8px) 0,calc(100% - 8px) 4px,calc(100% - 4px) 4px,calc(100% - 4px) 8px,100% 8px,100% calc(100% - 8px),calc(100% - 4px) calc(100% - 8px),calc(100% - 4px) calc(100% - 4px),calc(100% - 8px) calc(100% - 4px),calc(100% - 8px) 100%,8px 100%,8px calc(100% - 4px),4px calc(100% - 4px),4px calc(100% - 8px),0 calc(100% - 8px),0 8px,1.5px 9.5px,5.5px 9.5px,5.5px 5.5px,9.5px 5.5px,9.5px 1.5px,calc(100% - 9.5px) 1.5px,calc(100% - 9.5px) 5.5px,calc(100% - 5.5px) 5.5px,calc(100% - 5.5px) 9.5px,calc(100% - 1.5px) 9.5px,calc(100% - 1.5px) calc(100% - 9.5px),calc(100% - 5.5px) calc(100% - 9.5px),calc(100% - 5.5px) calc(100% - 5.5px),calc(100% - 9.5px) calc(100% - 5.5px),calc(100% - 9.5px) calc(100% - 1.5px),9.5px calc(100% - 1.5px),9.5px calc(100% - 5.5px),5.5px calc(100% - 5.5px),5.5px calc(100% - 9.5px),1.5px calc(100% - 9.5px),1.5px 9.5px,0 8px);
+  --key:#2d3329;--dock:rgba(40,46,35,.8);--smoke:rgba(52,61,44,.6);
+  --sheen:radial-gradient(90% 60% at 4% -6%,rgba(255,255,255,.15),transparent 60%),radial-gradient(80% 45% at 100% 104%,rgba(199,255,31,.13),transparent 65%);
   --noise:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
-  --sans:Onest,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:Mono,ui-monospace,"SF Mono",Menlo,monospace;
+  --sans:Onest,system-ui,-apple-system,"Segoe UI",sans-serif;--head:Head,var(--sans);--mono:Mono,ui-monospace,"SF Mono",Menlo,monospace;
   --r:12px;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -146,7 +143,7 @@ svg{display:block}
   border-color:rgba(255,255,255,.16);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),inset 0 -1px 0 rgba(0,0,0,.25),0 18px 40px rgba(0,0,0,.4)}
 .stage .front.fly{transition:transform .26s cubic-bezier(.3,.7,.4,1),opacity .26s}
 .stage .front.back{transition:transform .3s cubic-bezier(.3,1.6,.5,1)}
-.stamp{position:absolute;top:18px;z-index:3;font-family:var(--mono);font-weight:700;font-size:24px;letter-spacing:.04em;text-transform:uppercase;padding:4px 13px;border:3px solid;border-radius:12px;opacity:0;pointer-events:none;background:rgba(18,21,30,.88)}
+.stamp{position:absolute;top:18px;z-index:3;font-family:var(--mono);font-weight:700;font-size:24px;letter-spacing:.04em;text-transform:uppercase;padding:4px 13px;border:3px solid;border-radius:12px;opacity:0;pointer-events:none;background:rgba(23,26,22,.88)}
 .stamp.yes{left:14px;color:var(--lime);transform:rotate(-11deg)}
 .stamp.no{right:14px;color:var(--red);transform:rotate(10deg)}
 .deck-actions{display:flex;justify-content:center;align-items:flex-end;gap:16px;margin-top:14px;padding:14px 0 8px;position:sticky;bottom:calc(88px + env(safe-area-inset-bottom));z-index:6;background:linear-gradient(to top,rgba(27,29,24,.98) 62%,rgba(27,29,24,0));pointer-events:none}
@@ -248,7 +245,7 @@ body.busy #content{opacity:.6;transition:opacity .2s .15s}
 /* bottom sheet */
 body.sheet-open{overflow:hidden}
 .sheet-bg{position:fixed;inset:0;z-index:40;background:rgba(8,10,6,.6);display:flex;align-items:flex-end;justify-content:center;animation:fadein .2s}
-.sheet{width:100%;max-width:520px;border-radius:26px 26px 0 0;padding:20px 18px calc(22px + env(safe-area-inset-bottom));display:grid;gap:14px;background:linear-gradient(160deg,rgba(48,54,76,.97),rgba(24,28,40,.98));animation:rise .25s cubic-bezier(.2,.8,.3,1)}
+.sheet{width:100%;max-width:520px;border-radius:26px 26px 0 0;padding:20px 18px calc(22px + env(safe-area-inset-bottom));display:grid;gap:14px;background:linear-gradient(160deg,rgba(55,63,46,.97),rgba(28,33,25,.98));animation:rise .25s cubic-bezier(.2,.8,.3,1)}
 .sheet h3{font-size:20px;letter-spacing:-.03em;color:var(--cream)}
 .presets{margin:0}.sheet .pick{max-width:none;white-space:normal;text-align:left;overflow:visible}
 @keyframes fadein{from{opacity:0}}@keyframes rise{from{transform:translateY(40px);opacity:0}}
@@ -370,24 +367,13 @@ details p{font-size:13px;margin-top:7px;white-space:pre-wrap;overflow-wrap:anywh
 
 /* ---- live background: the grid and its lit cells are drawn by field() in app.js ---- */
 #field{position:fixed;top:0;left:0;z-index:-1;pointer-events:none;background:
-  radial-gradient(120% 30% at 75% -4%,rgba(246,176,120,.26),transparent 75%),
-  radial-gradient(120% 40% at 20% 6%,rgba(190,130,190,.17),transparent 75%),
-  radial-gradient(90% 40% at 0% 100%,rgba(130,145,250,.12),transparent 75%)}
+  radial-gradient(120% 30% at 75% -4%,rgba(240,212,118,.25),transparent 75%),
+  radial-gradient(120% 40% at 20% 6%,rgba(198,196,108,.14),transparent 75%),
+  radial-gradient(90% 40% at 0% 100%,rgba(120,160,215,.07),transparent 75%)}
 
 /* ---- dusk: pixels are the accent (background, card contour, icons, mascot, loader), everything else is smooth.
    Tappable things keep the comic outline: black line, hard black bottom ---- */
 
-/* cards: smoked glass inside a stepped contour. ::before = black line, ::after = the glass, .rim = its lit edge */
-.card{position:relative;isolation:isolate;padding:20px 18px 25px;border:0;border-radius:0;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:0 20px 30px -10px rgba(0,0,0,.45)}
-.card::before,.card::after,.rim{content:"";position:absolute;border-radius:0;opacity:1;pointer-events:none}
-.card::before{inset:0;z-index:-1;background:#000;clip-path:var(--step-line)}
-.card::after{inset:2px 2px 7px;z-index:-2;clip-path:var(--step);background:var(--sheen),var(--smoke);-webkit-backdrop-filter:blur(14px) saturate(1.4);backdrop-filter:blur(14px) saturate(1.4)}
-.rim{inset:2px 2px 7px;z-index:-1;clip-path:var(--step-rim);background:var(--rim)}
-.card.inline,.stage .front{box-shadow:0 20px 30px -10px rgba(0,0,0,.45)}
-.card.inline::after{-webkit-backdrop-filter:none;backdrop-filter:none}
-/* the next card: only its bottom edge peeks out */
-.stage .ghost{inset:14px 14px 0;transform:translateY(10px);border:0;border-radius:0;background:#000;clip-path:polygon(0 calc(100% - 16px),100% calc(100% - 16px),100% calc(100% - 8px),calc(100% - 4px) calc(100% - 8px),calc(100% - 4px) calc(100% - 4px),calc(100% - 8px) calc(100% - 4px),calc(100% - 8px) 100%,8px 100%,8px calc(100% - 4px),4px calc(100% - 4px),4px calc(100% - 8px),0 calc(100% - 8px))}
-.stage .ghost::after{content:"";position:absolute;inset:0 2px 6px;background:var(--bg-2)}
 .post{border-style:solid;border-color:var(--line)}
 /* the numbers people decide by stand in columns */
 .facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 10px;margin:16px 0}
@@ -404,7 +390,7 @@ details p{font-size:13px;margin-top:7px;white-space:pre-wrap;overflow-wrap:anywh
 .seg button,.pick{font-size:13.5px}
 nav button,.act,.stats small{font-size:11.5px}
 .link,.handle,.owner,.hint,.report,.checking,.cap,.badge,.pill,.field label,.deal .when,.suggest small{font-size:12.5px}
-.link:not(.plain),.owner a{color:var(--peri)}.owner a{border-color:currentColor}
+.link:not(.plain),.owner a{color:var(--pale)}.owner a{border-color:currentColor}
 
 /* controls: pills */
 .btn{border-radius:99px;padding:14px 22px}.btn.sm{border-radius:99px;padding:9px 14px}.row.three .btn{padding:12px 6px}
@@ -418,8 +404,23 @@ nav{border-radius:30px}nav button{border-radius:24px}
 
 /* the choice: three round keys; the page fades out under them, edge to edge */
 .deck-actions{background:none}
-.deck-actions::before{content:"";position:absolute;z-index:-1;inset:-14px -16px -100px;pointer-events:none;background:linear-gradient(to bottom,rgba(18,21,30,0),rgba(18,21,30,.94) 32%,rgba(18,21,30,.94) 66%,rgba(18,21,30,0))}
+.deck-actions::before{content:"";position:absolute;z-index:-1;inset:-14px -16px -100px;pointer-events:none;background:linear-gradient(to bottom,rgba(23,26,22,0),rgba(23,26,22,.94) 32%,rgba(23,26,22,.94) 66%,rgba(23,26,22,0))}
 .hint,.after-deck{position:relative;z-index:7}   /* they follow the keys: the fade must not dim them */
 .act span.c{background:var(--key)}
 .act.big span.c{background:var(--lime);box-shadow:0 5px 0 var(--lime-deep),inset 0 1px 0 rgba(255,255,255,.5)}
 .act{color:var(--text)}
+
+/* headings in a pixel face; names of channels and everything that is read at length stay smooth */
+.title,.empty h2,.for-channel .big,.auto-head h2,.sheet h3,.q-title{font-family:var(--head);font-weight:600;letter-spacing:.01em}
+.title{font-size:43px;line-height:.95}.empty h2{font-size:31px;line-height:1.05}.for-channel .big{font-size:37px}
+.auto-head h2,.sheet h3,.q-title{font-size:28px;line-height:1.05}
+.empty.plain-title h2{font-family:var(--sans);font-size:22px;letter-spacing:-.03em;line-height:1.2}
+
+/* cards: rounded frosted glass, a touch lighter than the page, a thin outline and barely-there highlights */
+.glass{border:1px solid #000;
+  background:linear-gradient(155deg,rgba(255,255,255,.11),rgba(255,255,255,.05) 40%,rgba(255,255,255,.075)),var(--smoke);
+  box-shadow:inset 0 0 0 1px rgba(244,246,223,.13),inset 0 1px 0 rgba(255,255,255,.12),0 3px 0 #000,0 16px 30px rgba(0,0,0,.32)}
+.glass::before{opacity:.09}
+.glass::after{background:radial-gradient(110% 45% at 10% -4%,rgba(255,250,215,.11),transparent 60%),radial-gradient(75% 40% at 102% 104%,rgba(199,255,31,.08),transparent 65%)}
+.stage .front,.card.inline{border-color:#000;box-shadow:inset 0 0 0 1px rgba(244,246,223,.13),inset 0 1px 0 rgba(255,255,255,.12),0 3px 0 #000,0 18px 34px rgba(0,0,0,.4)}
+.stage .ghost{border:1px solid #000}
