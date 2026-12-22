@@ -1,6 +1,6 @@
 'use strict';
 const tg=window.Telegram?.WebApp;
-try{tg?.ready();tg?.expand();tg?.disableVerticalSwipes?.();tg?.setHeaderColor?.('#12151e');tg?.setBackgroundColor?.('#12151e')}catch{}
+try{tg?.ready();tg?.expand();tg?.disableVerticalSwipes?.();tg?.setHeaderColor?.('#171a16');tg?.setBackgroundColor?.('#171a16')}catch{}
 
 /* ---------- tiny DOM helpers (all dynamic text goes through text nodes) ---------- */
 const h=(tag,props,...kids)=>{
@@ -59,7 +59,7 @@ const loader=(title,text)=>h('div',{class:'empty loader',role:'status'},bagel(),
 /* the live background: the page grid with some cells softly lit. Clusters gather at the sides and drift, the middle stays quiet
    because text lies there. Levels change in steps, a few cells per tick, so it costs next to nothing */
 (function field(){
-  const CELL=25,LIGHT=[0,.035,.075,.1],cv=h('canvas',{id:'field','aria-hidden':'true'}),g=cv.getContext('2d');
+  const CELL=25,LIGHT=[0,.055,.11,.165],cv=h('canvas',{id:'field','aria-hidden':'true'}),g=cv.getContext('2d');
   if(!g)return;
   document.documentElement.append(cv);   // outside <body>: its zoom would blur the cells
   const still=matchMedia('(prefers-reduced-motion: reduce)'),lime=getComputedStyle(document.documentElement).getPropertyValue('--lime').trim();
@@ -76,7 +76,7 @@ const loader=(title,text)=>h('div',{class:'empty loader',role:'status'},bagel(),
   function fit(){
     const dpr=Math.min(2,devicePixelRatio||1);px=Math.round(CELL*dpr);cols=Math.ceil(innerWidth/CELL);rows=Math.ceil(innerHeight/CELL);
     cv.width=cols*px;cv.height=rows*px;cv.style.width=cols*px/dpr+'px';cv.style.height=rows*px/dpr+'px';
-    g.globalAlpha=.04;g.fillStyle='#fff';
+    g.globalAlpha=.075;g.fillStyle='#f4f6df';
     for(let x=0;x<cols;x++)g.fillRect(x*px,0,1,cv.height);for(let y=0;y<rows;y++)g.fillRect(0,y*px,cv.width,1);
     lit=Array.from({length:cols*rows},(_,i)=>want(i%cols,Math.floor(i/cols)));
     for(let i=0;i<lit.length;i++)if(lit[i])cell(i%cols,Math.floor(i/cols));
@@ -679,7 +679,7 @@ async function shrink(file){
   for(const [side,q] of [[1280,.86],[1280,.72],[1000,.7],[800,.6]]){
     const k=Math.min(1,side/Math.max(img.width,img.height)),cv=document.createElement('canvas');
     cv.width=Math.round(img.width*k);cv.height=Math.round(img.height*k);
-    const ctx=cv.getContext('2d');ctx.fillStyle='#12151e';ctx.fillRect(0,0,cv.width,cv.height);ctx.drawImage(img,0,0,cv.width,cv.height);
+    const ctx=cv.getContext('2d');ctx.fillStyle='#171a16';ctx.fillRect(0,0,cv.width,cv.height);ctx.drawImage(img,0,0,cv.width,cv.height);
     const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',q));
     if(blob&&blob.size<=900000)return blob;
   }
