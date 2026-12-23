@@ -54,7 +54,26 @@ function bagel(){
   }
   return raw(`<svg viewBox="0 0 ${N} ${N}" shape-rendering="crispEdges" aria-hidden="true">${arcs.map((d,i)=>`<path d="${d}" style="animation-delay:${((i-STEPS)*.1).toFixed(1)}s"/>`).join('')}</svg>`,'bagel');
 }
-const loader=(title,text)=>h('div',{class:'empty loader',role:'status'},bagel(),h('h2',{},title),text&&h('p',{},text));
+/* the search in progress: the bagel and what is being checked right now, like the hints on a game's loading screen */
+function searchLoader(alive){
+  const title=h('h2',{role:'status'},tx('search.loading_title')),count=h('div',{class:'step-n'}),line=h('p',{class:'step'},tx('search.loading_text'));
+  const tips=[1,2,3,4,5].map(n=>'search.tip'+n),born=Date.now();
+  let steps=[],at=0,tip=Math.floor(Math.random()*tips.length),slow=false;
+  const say=(text,n='')=>{count.textContent=n;line.textContent=text;line.style.animation='none';void line.offsetWidth;line.style.animation=''};
+  const next=()=>{
+    if(at<steps.length){const s=steps[at++];
+      return say(tx(s.theirs&&s.mine?'search.step_both':s.theirs?'search.step_theirs':'search.step_mine',{channel:s.channel}),tx('search.step_n',{n:at,total:steps.length}))}
+    if(!slow&&Date.now()-born>45000){slow=true;return say(tx('search.slow'))}
+    say(tx(tips[tip++%tips.length]));
+  };
+  const timer=setInterval(()=>{if(!alive())return clearInterval(timer);if(node.isConnected)next()},2600);
+  const node=h('div',{class:'empty loader'},bagel(),title,count,line);
+  return {node,set(res){
+    title.textContent=tx(res.stage==='asking'?'search.ai_title':res.stage==='retry'?'search.ai_retry':Date.now()-born<4000?'search.loading_title':'search.ai_queue');
+    const same=res.steps.map(s=>s.channel).join('|')===steps.map(s=>s.channel).join('|');
+    if(!same){steps=res.steps;at=0;if(steps.length)next()}
+  }};
+}
 
 /* the live background: the page grid with some cells softly lit. Clusters gather at the sides and drift, the middle stays quiet
    because text lies there. Levels change in steps, a few cells per tick, so it costs next to nothing */
@@ -99,7 +118,7 @@ const tx=(key,v)=>(TEXTS[key]??key).replace(/\{(\w+)\}/g,(m,n)=>v&&n in v?v[n]:m
 document.querySelectorAll('[data-tx]').forEach(n=>n.textContent=tx(n.dataset.tx));
 
 /* ---------- state & transport ---------- */
-const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,dealsChannel:null,mineChannel:'all',mineMode:null,searchMode:{},searched:new Set(),busy:false,epoch:0,queue:Promise.resolve()};
+const S={tab:'search',view:null,me:{},channels:[],deals:[],selected:null,dealsMode:null,dealsChannel:null,mineChannel:'all',mineMode:null,searchMode:{},go:null,busy:false,epoch:0,queue:Promise.resolve()};
 const showError=msg=>{errorBox.hidden=!msg;errorBox.textContent=msg||''};
 function toast(text){const t=$('#toast');t.textContent=text;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,2600)}
 async function api(path,method='GET',body){
@@ -199,9 +218,8 @@ function richText(text,ents){
 
 /* ---------- shared building blocks ---------- */
 const tiles=(items,cls='')=>h('div',{class:'tiles'},items.length?items.map(x=>h('span',{class:'tile '+cls},x)):h('span',{class:'tile none'},'—'));
-const heading=(title,sub)=>h('div',{class:'fade intro'},h('h1',{class:'title'},title),sub&&h('p',{class:'sub'},sub));
+const heading=(title,sub,section)=>h('div',{class:'fade intro'},h('h1',{class:'title'+(section?' section':'')},title),sub&&h('p',{class:'sub'},sub));
 const btn=(label,cls,fn,arrow)=>{const b=h('button',{type:'button',class:'btn '+cls,onclick:fn},label);if(arrow)b.append(raw(PIXEL_ARROW));return b};
-const plainTitle=n=>{n.classList.add('plain-title');return n};
 function empty(mood,title,text,action){return h('div',{class:'empty fade'},mascot(mood),h('h2',{},title),h('p',{},text),action)}
 const KIND={photo:'фото',video:'видео',animation:'гиф',document:'файл',audio:'аудио',voice:'голосовое',sticker:'стикер'};
 function openPost(ch){return h('a',{class:'link',href:ch.rt_url,target:'_blank',rel:'noopener',onclick:ev=>{ev.stopPropagation();if(tg?.openTelegramLink){ev.preventDefault();tg.openTelegramLink(ch.rt_url)}}},'открыть ↗')}
@@ -234,7 +252,7 @@ function businessCard(ch,{badge,status,terms,cls='',footer}={}){
   return h('article',{class:'card glass '+cls},
     h('header',{class:'bc-head'+(ch.photo?'':' with-mascot')},
       h('div',{class:'bc-id'},
-        h('div',{class:'bc-badges'},status,badge&&h('span',{class:'badge'},badge),ch.own&&h('span',{class:'badge test'},tx('card.test'))),
+        h('div',{class:'bc-badges'},status,badge&&h('span',{class:'badge'},badge)),
         h('h2',{},ch.title),ch.username&&h('div',{class:'handle'},'@'+ch.username),ownerLine(ch)),
       ch.photo?null:mascot('cheer')),
     factsLine(ch),post(ch),
@@ -269,7 +287,7 @@ function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
     if(i>=items.length){root.replaceChildren(emptyNode());return}
     if(!stage.isConnected||stage.parentNode!==root)root.replaceChildren(...parts);
     if(items[i+1])stage.append(h('div',{class:'ghost'}));
-    const card=render(items[i]);card.classList.add('front');
+    const card=render(items[i]);card.classList.add('front','deal-in');
     card.append(h('div',{class:'stamp yes'},labels.right),h('div',{class:'stamp no'},labels.left));
     gesture(card);stage.append(card);
   }
@@ -280,36 +298,45 @@ function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
     if(action.prompt){locked=true;try{extra=await action.prompt(items[i])}finally{locked=false}if(extra==null)return}
     locked=true;haptic();
     const card=stage.querySelector('.front'),item=items[i],out=action.dir==='left'?-1:1;
-    card.classList.remove('back');card.classList.add('fly');
-    card.style.transform=`translate(${out*130}vw,40px) rotate(${out*22}deg)`;card.style.opacity='0';
-    setTimeout(()=>{i++;locked=false;paint();window.scrollTo({top:Math.min(scrollY,stage.offsetTop-80)});onPick(item,action.id,items.length-i,extra)},230);
+    // the throw goes on from where the finger let go, with the stamp of the choice visible
+    card.classList.remove('back','deal-in');void card.offsetWidth;card.classList.add('fly');
+    card.querySelector(out>0?'.stamp.yes':'.stamp.no').style.opacity=1;
+    card.style.transform=`translate3d(${out*(innerWidth/2+card.offsetWidth)}px,${card.dataset.y||24}px,0) rotate(${out*16}deg)`;
+    setTimeout(()=>{i++;locked=false;paint();window.scrollTo({top:Math.min(scrollY,stage.offsetTop-80)});onPick(item,action.id,items.length-i,extra)},340);
   }
   // Vertical moves belong to the browser (touch-action: pan-y), so long cards scroll natively with inertia.
   // We only see horizontal drags; if the browser takes the touch for scrolling it sends pointercancel.
   function gesture(card){
-    let sx=0,sy=0,dx=0,mode=null,t0=0,down=false,moved=false;
+    let sx=0,sy=0,dx=0,dy=0,mode=null,down=false,moved=false,frame=0,vx=0,lx=0,lt=0;
     const yes=card.querySelector('.stamp.yes'),no=card.querySelector('.stamp.no');
     const need=()=>Math.max(150,card.offsetWidth*.45);   // deliberate pull: ~45% of the card width
-    const rest=()=>{card.classList.add('back');card.style.transform='';yes.style.opacity=no.style.opacity=0};
+    const draw=()=>{   // once per frame, however often the finger reports
+      frame=0;card.style.transform=`translate3d(${dx}px,${dy*.12}px,0) rotate(${dx/card.offsetWidth*9}deg)`;
+      const k=Math.min(1,Math.max(0,(Math.abs(dx)-24)/(need()-24)));
+      yes.style.opacity=dx>0?k:0;no.style.opacity=dx<0?k:0;
+    };
+    const rest=()=>{cancelAnimationFrame(frame);frame=0;card.classList.add('back');card.style.transform='';yes.style.opacity=no.style.opacity=0};
     card.addEventListener('pointerdown',ev=>{
       if(locked)return;
-      down=true;mode=null;moved=false;sx=ev.clientX;sy=ev.clientY;dx=0;t0=Date.now();card.classList.remove('back','fly');
+      down=true;mode=null;moved=false;sx=ev.clientX;sy=ev.clientY;dx=dy=vx=0;
     });
     card.addEventListener('pointermove',ev=>{
       if(!down)return;const x=ev.clientX-sx,y=ev.clientY-sy;
       if(!mode){
         if(Math.hypot(x,y)<10)return;
         if(Math.abs(y)>Math.abs(x)){down=false;return}   // vertical: leave it to scrolling
-        mode='h';moved=true;card.setPointerCapture?.(ev.pointerId);
+        mode='h';moved=true;card.setPointerCapture?.(ev.pointerId);card.classList.remove('back','fly','deal-in');
+        sx+=Math.sign(x)*10;lx=ev.clientX;lt=ev.timeStamp;       // no jump by the 10px that were spent on recognising the gesture
       }
-      dx=x;card.style.transform=`translate(${dx*.85}px,${y*.08}px) rotate(${dx/22}deg)`;
-      const k=Math.min(1,Math.max(0,(Math.abs(dx)-30)/(need()-30)));
-      yes.style.opacity=dx>0?k:0;no.style.opacity=dx<0?k:0;
+      const dt=ev.timeStamp-lt;
+      if(dt>0){vx=vx*.6+(ev.clientX-lx)/dt*.4;lx=ev.clientX;lt=ev.timeStamp}
+      dx=ev.clientX-sx;dy=y;frame||=requestAnimationFrame(draw);
     });
     const end=()=>{
-      if(!down)return;down=false;
+      if(!down)return;down=false;if(frame){cancelAnimationFrame(frame);draw()}
       if(mode!=='h')return;
-      const fast=Math.abs(dx)/(Date.now()-t0+1)>1.1&&Math.abs(dx)>110;
+      card.dataset.y=Math.round(dy*.2);
+      const fast=Math.abs(vx)>.8&&Math.abs(dx)>90&&vx*dx>0;      // a flick at the moment of release, not the average
       if(Math.abs(dx)>need()||fast){const a=byDir(dx>0?'right':'left');if(a)return commit(a)}
       rest();
     };
@@ -321,6 +348,7 @@ function deck({items,render,actions,labels,empty:emptyNode,onPick,hint}){
   // newly cleared candidates are appended behind the current card; an empty deck comes back to life
   root.add=more=>{const idle=i>=items.length;items.push(...more);if(idle&&more.length)paint()};
   root.left=()=>items.length-i;
+  root.repaint=paint;
   paint();return root;
 }
 document.addEventListener('keydown',ev=>{if(ev.target.matches?.('input,textarea'))return;content.querySelector('.deck')?.keyHandler?.(ev)});
@@ -367,7 +395,7 @@ const seg=(items,cur,pick)=>h('div',{class:'seg'},items.map(([id,label,extra])=>
 
 /* search: manual swiping or the autopilot */
 async function searchScreen(my){
-  content.append(heading(tx('search.title'),tx('search.sub')));
+  content.append(heading(tx('search.title'),tx('search.sub'),true));
   if(!S.channels.length)return content.append(empty('think',tx('search.nochannel_title'),tx('search.nochannel_text'),btn(tx('search.add'),'lime',openAdd,true)));
   if(S.channels.length>1)content.append(h('div',{class:'chiprow'},S.channels.map(c=>h('button',{class:'pick'+(c.id===S.selected?' on':''),onclick:()=>{S.selected=c.id;render()}},c.title,c.auto?h('i',{class:'dot'}):null))));
   const own=S.channels.find(c=>c.id===S.selected);
@@ -379,36 +407,40 @@ async function searchScreen(my){
   const holder=h('div',{});content.append(holder);
   content.append(h('div',{class:'after-deck'},btn(tx('history.title'),'line block',()=>{S.view={name:'history'};render()})));
   // nothing is searched (and the AI is not asked) until the person says so: they may have come to edit DNI first
-  const key=own.id+'|'+own.dni_words.join(',');
-  if(!S.searched.has(key))return holder.append(plainTitle(empty('think',tx('search.ready_title'),own.dni_words.length?tx('search.ready_dni'):tx('search.ready_nodni'),
-    btn(tx('search.find'),'lime',()=>{S.searched.add(key);render()},true))));
-  holder.append(loader(tx('search.loading_title'),tx('search.loading_text')));
+  const go=()=>{S.go=own.id},asked=S.go===own.id;S.go=null;   // one press = one search; coming back to the tab does not start it
+  if(!asked)return holder.append(empty('think',tx('search.ready_title'),own.dni_words.length?tx('search.ready_dni'):tx('search.ready_nodni'),
+    btn(tx('search.find'),'lime',()=>{go();render()},true)));
+  const wait=searchLoader(()=>my===S.epoch);holder.append(wait.node);
   const seen=new Set(),status=h('div',{class:'checking',hidden:true});content.insertBefore(status,holder);
-  let pile=null,left=0,waiting=false;   // waiting = the AI is really at work and we keep asking
-  const nothing=()=>waiting?loader(tx('search.ai_title'),tx('search.ai_text')):
-    left?empty('think',tx('search.later_title'),tx('search.later_text'),btn(tx('search.refresh'),'line',()=>run(load))):
-    empty('smug',tx('search.done_title'),tx('search.done_text'),btn(tx('search.refresh'),'line',()=>run(load)));
+  let pile=null,left=0,more=false,pulling=false,waiting=false;   // waiting = the AI is really at work and we keep asking
+  const LOW=5;                                                   // cards left when the next portion is requested
+  const nothing=()=>waiting||pulling||more?wait.node:
+    left?empty('think',tx('search.later_title'),tx('search.later_text'),btn(tx('search.refresh'),'line',()=>{go();run(load)})):
+    empty('smug',tx('search.done_title'),tx('search.done_text'),btn(tx('search.refresh'),'line',()=>{go();run(load)}));
   const make=rows=>deck({
     items:rows,render:c=>businessCard(c,{cls:'swipe'}),
     labels:{right:tx('swipe.yes'),left:tx('swipe.no')},hint:tx('swipe.hint'),
     actions:[{id:'dislike',dir:'left',label:tx('swipe.no'),icon:I.close,cls:'no'},{id:'ban',dir:'left',aux:true,label:tx('swipe.ban'),icon:I.ban,cls:'sm ban',confirm:tx('ask.ban')},{id:'like',dir:'right',label:tx('swipe.like'),icon:I.heart,cls:'big'}],
     empty:nothing,
-    onPick:(c,action)=>enqueue(async()=>{await api(`/channels/${own.id}/swipe`,'POST',{target:c.id,action});if(action==='like')toast(tx('toast.sent'))}),
+    onPick:(c,action)=>enqueue(async()=>{await api(`/channels/${own.id}/swipe`,'POST',{target:c.id,action});if(action==='like')toast(tx('toast.sent'));
+      if(my===S.epoch&&more&&!waiting&&!pulling&&pile.left()<=LOW)pull()}),
   });
-  const pull=async(tries)=>{
+  const pull=async since=>{
+    pulling=true;
     try{
-      const [res]=await Promise.all([api(`/channels/${own.id}/candidates`),pile?null:new Promise(r=>setTimeout(r,700))]);if(my!==S.epoch)return;   // a loader that only blinks looks like a glitch
+      const [res]=await Promise.all([api(`/channels/${own.id}/candidates`+(since==null?'':'?since='+since)),pile?null:new Promise(r=>setTimeout(r,700))]);if(my!==S.epoch)return;   // a loader that only blinks looks like a glitch
       const fresh=res.items.filter(c=>!seen.has(c.id));fresh.forEach(c=>seen.add(c.id));
-      const was=waiting;left=res.checking;waiting=left>0&&!res.paused&&tries<90;
-      status.hidden=!left;status.textContent=res.paused?tx('search.limit',{n:left}):tx('search.checking',{n:left});
+      pulling=false;left=res.checking;waiting=left>0&&!res.paused;more=res.more&&!res.paused&&(waiting||fresh.length>0);
+      if(waiting)wait.set(res);
+      status.hidden=!left||!fresh.length&&!pile?.left();status.textContent=res.paused?tx('search.limit',{n:left}):tx('search.checking',{n:left});
       if(!pile){pile=make(fresh);holder.replaceChildren(pile)}
       else if(fresh.length)pile.add(fresh);
-      else if(was!==waiting&&!pile.left())holder.replaceChildren(pile=make([]));
-      // tabs switched or screen re-rendered -> epoch changes and polling stops
-      if(waiting)setTimeout(()=>{if(my===S.epoch)pull(tries+1)},5000);
-    }catch(err){if(my===S.epoch){status.hidden=true;if(!pile)holder.replaceChildren();showError(err.message)}}
+      else if(!pile.left())pile.repaint();
+      // the server holds the answer until something changes; tabs switched or screen re-rendered -> epoch changes and we stop
+      if(waiting)setTimeout(()=>{if(my===S.epoch)pull(res.version)},400);
+    }catch(err){if(my===S.epoch){pulling=waiting=more=false;status.hidden=true;if(pile&&!pile.left())pile.repaint();if(!pile)holder.replaceChildren();showError(err.message)}}
   };
-  await pull(0);
+  await pull();
 }
 
 function policyQuestion(own){
@@ -523,7 +555,7 @@ async function answer(d,accept,at){
   toast(!accept?tx('toast.declined'):res.when?tx('toast.accepted_when',{time:res.when}):res.auto?tx('toast.accepted_slot'):'Принято');
 }
 function dealsScreen(){
-  const out=[heading(tx('nav.deals'),tx('deals.sub'))];
+  const out=[heading(tx('nav.deals'),tx('deals.sub'),true)];
   const chans=S.channels;
   if(!chans.length)return [...out,empty('think',tx('deals.none_title'),tx('deals.none_text'),btn(tx('search.add'),'lime',openAdd,true))];
   const stillValid=S.dealsChannel==='all'||chans.some(c=>c.id===S.dealsChannel);
@@ -574,7 +606,7 @@ function dealCard(d){
 /* everything already in motion: sent and unanswered, queued or live, finished */
 const myGroup=d=>d.status==='pending'?(d.incoming?null:'waiting'):d.status==='approved'?'active':'past';
 function mineScreen(){
-  const out=[heading(tx('my.title'),tx('my.sub'))];
+  const out=[heading(tx('my.title'),tx('my.sub'),true)];
   if(!S.channels.length)return [...out,empty('think',tx('deals.none_title'),tx('deals.none_text'),btn(tx('search.add'),'lime',openAdd,true))];
   if(S.mineChannel!=='all'&&!S.channels.some(c=>c.id===S.mineChannel))S.mineChannel='all';
   const sel=S.mineChannel;
@@ -600,7 +632,7 @@ async function decide(d,accept,postpone){
 
 /* channels */
 function channelsScreen(){
-  const out=[heading(tx('channels.title'),tx('channels.sub'))];
+  const out=[heading(tx('channels.title'),tx('channels.sub'),true)];
   const list=h('div',{class:'stack'});
   for(const c of S.channels)list.append(businessCard(c,{cls:'fade',
     status:[statusPill(c.is_active,tx('channels.active'),tx('channels.paused')),c.auto?h('span',{class:'badge'},tx('channels.auto')):null],

@@ -123,3 +123,26 @@ class Window(unittest.TestCase):
         self.assertEqual(next_allowed(self.pol(),early),datetime(2026,12,24,9,0,tzinfo=utc))
         late=datetime(2026,12,24,18,0,tzinfo=utc)                     # 21:00 MSK -> next Thursday
         self.assertEqual(next_allowed(self.pol(),late),datetime(2026,12,31,9,0,tzinfo=utc))
+
+class KeepAwake(unittest.IsolatedAsyncioTestCase):
+    async def test_ping(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+        from main import keep_awake
+        hits=[]
+        async def health(r): hits.append(r.path);return web.Response(status=200 if len(hits)==1 else 503)
+        app=web.Application();app.router.add_get('/health',health)
+        server=TestServer(app);await server.start_server();url=str(server.make_url('')).rstrip('/')
+        self.assertEqual(await keep_awake(url),200)
+        with self.assertLogs('main','WARNING'): self.assertEqual(await keep_awake(url),503)
+        await server.close()
+        with self.assertLogs('main','WARNING'): self.assertIsNone(await keep_awake(url))   # a dead address must not raise
+        self.assertEqual(hits,['/health']*2)
+    def test_switch(self):
+        import os
+        from unittest.mock import patch
+        from config import Config
+        env=dict(BOT_TOKEN='t',DATABASE_URL='d',PUBLIC_URL='https://x',WEBHOOK_SECRET='s'*20)
+        for value,on in ((None,True),('1',True),('0',False),('off',False)):
+            with patch('config.load_dotenv'),patch.dict(os.environ,{**env,**({} if value is None else {'KEEP_AWAKE':value})},clear=True):
+                self.assertEqual(Config.load().keep_awake,on)

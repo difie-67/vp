@@ -85,7 +85,6 @@ svg{display:block}
 .pill{flex:none;font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:5px 10px;border-radius:10px;border:1px solid var(--line-2);color:var(--muted)}
 .pill.on{background:var(--lime);border-color:var(--lime);color:var(--ink)}
 .badge{font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:4px 9px;border-radius:10px;border:1px solid rgba(199,255,31,.45);color:var(--lime)}
-.badge.test{border-style:dashed}
 
 /* segmented */
 .seg{display:flex;gap:4px;background:rgba(0,0,0,.18);border:1px solid var(--line);border-radius:16px;padding:4px;margin-bottom:16px}
@@ -141,8 +140,11 @@ svg{display:block}
 .stage .ghost{position:absolute;inset:16px 14px 0;border-radius:24px;background:rgba(255,255,255,.04);border:1px solid var(--line);transform:translateY(9px) scale(.97);z-index:0}
 .stage .front{position:relative;z-index:1;touch-action:pan-y;user-select:none;-webkit-user-select:none;will-change:transform;
   border-color:rgba(255,255,255,.16);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),inset 0 -1px 0 rgba(0,0,0,.25),0 18px 40px rgba(0,0,0,.4)}
-.stage .front.fly{transition:transform .26s cubic-bezier(.3,.7,.4,1),opacity .26s}
-.stage .front.back{transition:transform .3s cubic-bezier(.3,1.6,.5,1)}
+.stage .front.fly{transition:transform .36s cubic-bezier(.25,.6,.35,1);pointer-events:none}
+.stage .front.back{transition:transform .42s cubic-bezier(.22,1,.36,1)}
+.stage .front.back .stamp,.stage .front.fly .stamp{transition:opacity .2s}
+.stage .front.deal-in{animation:dealin .34s cubic-bezier(.22,1,.36,1)}
+@keyframes dealin{from{transform:translateY(12px) scale(.965);opacity:.35}}
 .stamp{position:absolute;top:18px;z-index:3;font-family:var(--mono);font-weight:700;font-size:24px;letter-spacing:.04em;text-transform:uppercase;padding:4px 13px;border:3px solid;border-radius:12px;opacity:0;pointer-events:none;background:rgba(23,26,22,.88)}
 .stamp.yes{left:14px;color:var(--lime);transform:rotate(-11deg)}
 .stamp.no{right:14px;color:var(--red);transform:rotate(10deg)}
@@ -352,6 +354,9 @@ details p{font-size:13px;margin-top:7px;white-space:pre-wrap;overflow-wrap:anywh
 
 /* the bagel: a pixel ring in the mascot's colour */
 .loader{padding-top:44px}
+.step-n{font-size:12.5px;color:var(--cream);font-variant-numeric:tabular-nums;min-height:18px}
+.loader .step{min-height:4.4em;max-width:32ch;overflow-wrap:anywhere;animation:step .35s ease-out}
+@keyframes step{from{opacity:0;transform:translateY(5px)}}
 .bagel svg{width:102px;height:102px;fill:var(--lime);margin-bottom:14px}
 .bagel path{opacity:.14;animation:bagel 1.2s infinite step-end}
 @keyframes bagel{0%{opacity:1}8.33%{opacity:.86}16.67%{opacity:.7}25%{opacity:.54}33.33%{opacity:.4}41.67%{opacity:.28}50%{opacity:.2}58.33%{opacity:.14}}
@@ -410,11 +415,9 @@ nav{border-radius:30px}nav button{border-radius:24px}
 .act.big span.c{background:var(--lime);box-shadow:0 5px 0 var(--lime-deep),inset 0 1px 0 rgba(255,255,255,.5)}
 .act{color:var(--text)}
 
-/* headings in a pixel face; names of channels and everything that is read at length stay smooth */
-.title,.empty h2,.for-channel .big,.auto-head h2,.sheet h3,.q-title{font-family:var(--head);font-weight:600;letter-spacing:.01em}
-.title{font-size:43px;line-height:.95}.empty h2{font-size:31px;line-height:1.05}.for-channel .big{font-size:37px}
-.auto-head h2,.sheet h3,.q-title{font-size:28px;line-height:1.05}
-.empty.plain-title h2{font-family:var(--sans);font-size:22px;letter-spacing:-.03em;line-height:1.2}
+/* the pixel face is only for the names of the four sections; every other heading stays smooth */
+.title.section{font-family:var(--head);font-size:43px;line-height:.95;letter-spacing:.01em}
+.empty h2{line-height:1.2}
 
 /* cards: rounded frosted glass, a touch lighter than the page, a thin outline and barely-there highlights */
 .glass{border:1px solid #000;

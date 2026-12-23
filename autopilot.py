@@ -68,7 +68,7 @@ class Autopilot:
         except DomainError:
             return
         if self.moderator and found:                # only candidates the AI has already cleared
-            found,_=await self.moderator.filter(await db.owned(owner,cid),found)
+            found,_=await self.moderator.filter(await db.owned(owner,cid),found,enough=need,urgent=False)
         for b in found[:need]:
             try:
                 result=await db.swipe(owner,cid,b['id'],'like',admin,auto=True)

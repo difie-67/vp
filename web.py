@@ -153,13 +153,20 @@ async def create_channel(r):
         await db.set_policy(r['user'],cid,*parse_policy(d['policy']))
     return response({'id':cid})
 
+PAGE=30   # cards per answer; the app asks for more when the pile runs low
+
 async def candidates(r):
     db,cid=r.app['db'],int(r.match_info['cid'])
+    ai,since=r.app.get('moderator'),r.query.get('since','')
+    own=await db.owned(r['user'],cid)
+    if ai and since.isdigit():                 # the app is watching a check: answer as soon as something moves
+        await ai.changed(int(since),15)
+    version=ai.version if ai else 0            # read before the state: a change in between is then never missed
     rows=await db.candidates(r['user'],cid,await admin_flag(r))
-    ai,checking=r.app.get('moderator'),0
-    if ai and rows:
-        rows,checking=await ai.filter(await db.owned(r['user'],cid),rows)
-    return response({'items':await pubs(r,rows),'checking':checking,'paused':bool(ai and ai.client.paused)})
+    found=await ai.select(own,rows) if ai else {'ready':rows,'checking':0,'more':False,'steps':[],'stage':'queue'}
+    ready=found.pop('ready')
+    return response({**found,'items':await pubs(r,ready[:PAGE]),'more':found['more'] or len(ready)>PAGE,
+                     'version':version,'paused':bool(ai and ai.client.paused)})
 
 async def swipe(r):
     data=await r.json()

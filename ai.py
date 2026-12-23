@@ -17,7 +17,9 @@ import aiohttp
 log=logging.getLogger(__name__)
 URL='https://openrouter.ai/api/v1/chat/completions'
 TEXT_LIMIT=1200     # characters of a post sent to the model
-BATCH=20            # checks per request
+BATCH=30            # checks per request: the daily quota counts requests, not checks
+ENOUGH=6            # this many cleared candidates in hand -> nothing new is asked yet
+REST,REST_AUTO=60,900   # seconds without requests after a failed series: while a person waits / for the autopilot
 
 class AIError(Exception):
     pass
@@ -166,7 +168,30 @@ class Moderator:
     def __init__(self,db,client):
         self.db,self.client=db,client
         self.queue={}          # key -> check still to be done
+        self.urgent=set()      # keys a person is waiting for: they go before the autopilot's
+        self.current=set()     # keys inside the request being answered right now
         self.task=None
+        self.failed_at=None    # end of the last failed series
+        self.warmed=False
+        self.version,self.event=0,asyncio.Event()
+
+    def bump(self):
+        """Something moved: wake up everyone who is watching the progress."""
+        self.version+=1
+        self.event.set();self.event=asyncio.Event()
+
+    async def changed(self,since,timeout):
+        if self.version==since:
+            try: await asyncio.wait_for(self.event.wait(),timeout)
+            except asyncio.TimeoutError: pass
+
+    async def warm(self):
+        """The host restarts often: remember from the journal which models answered well, do not try them all again."""
+        self.warmed=True
+        if not hasattr(self.client,'speed'): return
+        for r in await self.db.ai_models():
+            if r['ok']: self.client.speed.setdefault(r['model'],r['seconds'])
+            else: self.client.cooldown.setdefault(r['model'],r['created_at'].timestamp()+6*3600)
 
     async def ask(self,instruction,payload):
         notes=[r['text'] for r in await self.db.ai_notes()]
@@ -194,43 +219,69 @@ class Moderator:
         """Both directions of a swap, only where there is a DNI to check: (post owner, DNI owner)."""
         return [(src,dst) for src,dst in ((b,a),(a,b)) if dst['dni_words']]
 
-    async def filter(self,a,rows):
-        """-> (candidates cleared by every DNI, how many are still being checked). Unchecked ones are withheld."""
+    async def filter(self,a,rows,**how):
+        """-> (candidates cleared by every DNI, how many are being checked)."""
+        found=await self.select(a,rows,**how)
+        return found['ready'],found['checking']
+
+    async def select(self,a,rows,enough=ENOUGH,urgent=True):
+        """Unchecked candidates are withheld. Only as many are sent to the model as one request holds, and only
+        when fewer than `enough` are ready: the rest wait until they are really needed."""
         need={b['id']:[(digest(post_text(s),dni_text(d)),s,d) for s,d in self.pairs(a,b)] for b in rows}
         known=await self.db.verdicts([k for checks in need.values() for k,_,_ in checks])
-        ready,waiting=[],0
+        ready,unknown=[],[]
         for b in rows:
             checks=need[b['id']]
             if any(known.get(k) is False for k,_,_ in checks):
                 continue
             missing=[c for c in checks if c[0] not in known]
             if missing:
-                waiting+=1
-                for k,s,d in missing:
-                    self.queue.setdefault(k,(post_text(s),dni_text(d),s['id'],d['id']))
+                unknown.append((b,missing))
             else:
                 ready.append(b)
-        if waiting:
-            self.kick()
-        return ready,waiting
+        asked,keys=[],set()
+        if len(ready)<enough:
+            for b,missing in unknown:                   # whole pairs only: half a pair shows nobody
+                more=keys|{k for k,_,_ in missing}      # equal DNI lists give one and the same check
+                if len(more)>BATCH: break
+                keys=more;asked.append((b,missing))
+                for k,s,d in missing:
+                    self.queue.setdefault(k,(post_text(s),dni_text(d),s['id'],d['id']))
+                    if urgent: self.urgent.add(k)
+        if asked:
+            self.kick(urgent)
+        steps=[{'channel':b['title'],'theirs':any(d['id']==a['id'] for _,_,d in m),'mine':any(s['id']==a['id'] for _,s,_ in m)}
+               for b,m in asked if any(k in self.current for k,_,_ in m)]
+        stage='asking' if steps else 'retry' if self.resting(urgent) else 'queue'
+        return {'ready':ready,'checking':len(asked),'more':len(unknown)>len(asked),'steps':steps,'stage':stage}
 
-    def kick(self):
-        if self.task is None or self.task.done():
+    def resting(self,urgent):
+        return self.failed_at is not None and time.monotonic()-self.failed_at<(REST if urgent else REST_AUTO)
+
+    def kick(self,urgent=True):
+        if (self.task is None or self.task.done()) and not self.resting(urgent):
             self.task=asyncio.create_task(self.drain())
 
     async def drain(self):
         failures=0
-        while self.queue and failures<4:
-            batch=list(self.queue.items())[:BATCH]
-            try:
-                await self.check_dni(batch)
-                failures=0
-            except RateLimited as e:
-                log.warning('AI rate limit: %s',e);return       # keys stay queued, the next kick retries
-            except AIError as e:
-                failures+=1;log.warning('AI check failed: %s',e)
-            except Exception:
-                log.exception('AI queue crashed');return
+        try:
+            if not self.warmed: await self.warm()
+            while self.queue and failures<4:
+                self.urgent&=self.queue.keys()
+                batch=sorted(self.queue.items(),key=lambda x:x[0] not in self.urgent)[:BATCH]
+                self.current={k for k,_ in batch};self.bump()
+                try:
+                    await self.check_dni(batch)
+                    failures=0;self.failed_at=None
+                except RateLimited as e:
+                    log.warning('AI rate limit: %s',e);return       # keys stay queued, the next kick retries
+                except AIError as e:
+                    failures+=1;log.warning('AI check failed: %s',e)
+                finally:
+                    self.current=set();self.bump()
+            if failures: self.failed_at=time.monotonic()
+        except Exception:
+            self.failed_at=time.monotonic();log.exception('AI queue crashed')
 
     async def check_dni(self,batch):
         posts,rules,items={}, {}, []
@@ -244,7 +295,7 @@ class Moderator:
             answer,model=await self.ask(
                 'Для каждого элемента checks реши, попадает ли пост под список dni («что этот канал не рекламирует»): '
                 'учитывай смысл, синонимы, намёки и сленг, а не только совпадение слов. Ответь ТОЛЬКО JSON вида '
-                '{"results":[{"n":0,"hit":false,"reason":""}]}; reason — всегда, по-русски, до 200 символов: почему пост попадает или не попадает под dni.',
+                '{"results":[{"n":0,"hit":false,"reason":""}]}; reason — всегда, по-русски: если попадает — почему (до 200 символов), если нет — коротко, до 60 символов.',
                 {'posts':{v:k for k,v in posts.items()},'dni':{v:k for k,v in rules.items()},'checks':items})
             try:
                 data=parse_json(answer)
