@@ -4,7 +4,7 @@ import logging
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from database import DomainError
-from telegram_service import send_request,tell,send_release
+from telegram_service import send_request,tell_text,send_release
 
 log=logging.getLogger(__name__)
 DAYS=('пн','вт','ср','чт','пт','сб','вс')
@@ -56,13 +56,13 @@ class Autopilot:
             RETURNING b.title''',cid,PENDING_TTL)
         if silent:
             names=', '.join(f"«{x['title']}»" for x in silent[:10])+(' и другие' if len(silent)>10 else '')
-            await tell(self.bot,db,ap['owner_id'],'decisions',f"Автопилот «{ap['title']}»: за 3 дня не ответили {names}. Заявки сняты, ищу других.")
+            await tell_text(self.bot,db,ap['owner_id'],'decisions','b_pilot.silent',channel=ap['title'],names=names)
         need=ap['quota']-len(await db.auto_deals(cid))
         if need<=0:
             return
         owner=ap['owner_id']
         admin=owner in self.admin_ids and await db.admin_mode(owner)
-        note=f"Заявка автопилота: если примете, посты выйдут по расписанию — {slot_text(slot,ap['tz'])} ({ap['tz']})." if slot else None
+        planned=(slot_text(slot,ap['tz']),ap['tz']) if slot else None
         try:
             found=await db.candidates(owner,cid,admin)
         except DomainError:
@@ -74,18 +74,12 @@ class Autopilot:
                 result=await db.swipe(owner,cid,b['id'],'like',admin,auto=True)
             except DomainError:
                 continue
-            await send_request(self.bot,db,result,self.app_url,note)
+            await send_request(self.bot,db,result,self.app_url,planned)
 
     async def release(self,ap,slot):
         released=await self.db.release_auto(ap['channel_id'],slot,ap['gap_minutes'])
         for d,a,b,times in released:
             await send_release(self.bot,self.db,d,a,b,times)
         n,q=len(released),ap['quota']
-        if not n:
-            text=f"Автопилот «{ap['title']}»: к слоту ни один партнёр не подтвердил ВП. Продолжаю поиск к следующему слоту."
-        elif n<q:
-            text=(f"Автопилот «{ap['title']}»: норма {q}, набралось {n}. Публикую найденное с шагом {ap['gap_minutes']} мин "
-                  f"и продолжаю поиск к следующему слоту.")
-        else:
-            text=f"Автопилот «{ap['title']}»: норма выполнена ({n} из {q}). Публикую партнёров с шагом {ap['gap_minutes']} мин."
-        await tell(self.bot,self.db,ap['owner_id'],'autopilot',text)
+        key='b_pilot.none' if not n else 'b_pilot.part' if n<q else 'b_pilot.full'
+        await tell_text(self.bot,self.db,ap['owner_id'],'autopilot',key,channel=ap['title'],quota=q,n=n,gap=ap['gap_minutes'])

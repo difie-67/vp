@@ -412,16 +412,23 @@ class Database:
         if not done:
             raise DomainError('Этот пост уже снят или снять его раньше срока нельзя.')
 
-    # ---------- texts of the Mini App edited by admins ----------
+    # ---------- texts of the Mini App and of the bot edited by admins ----------
     async def ui_texts(self):
         return {r['key']:r['value'] for r in await self.pool.fetch('SELECT key,value FROM ui_texts')}
 
-    async def set_ui_text(self,admin,key,value):
+    async def ui_text(self,key):
+        return await self.pool.fetchrow('SELECT value,entities::text AS entities FROM ui_texts WHERE key=$1',key)
+
+    async def ui_entities(self):
+        return {r['key']:json.loads(r['e']) for r in await self.pool.fetch('SELECT key,entities::text AS e FROM ui_texts WHERE entities IS NOT NULL')}
+
+    async def set_ui_text(self,admin,key,value,entities=None):
         """None = back to the original wording."""
         if value is None:
             return await self.pool.execute('DELETE FROM ui_texts WHERE key=$1',key)
-        await self.pool.execute('''INSERT INTO ui_texts(key,value,updated_by) VALUES($1,$2,$3) ON CONFLICT(key)
-            DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=now()''',key,value,admin)
+        await self.pool.execute('''INSERT INTO ui_texts(key,value,updated_by,entities) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(key)
+            DO UPDATE SET value=EXCLUDED.value,entities=EXCLUDED.entities,updated_by=EXCLUDED.updated_by,updated_at=now()''',
+            key,value,admin,json.dumps(entities) if entities else None)
 
     # ---------- edited RT posts ----------
     async def notify_edits(self,user):

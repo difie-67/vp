@@ -5,6 +5,7 @@ import json
 import logging
 import mimetypes
 import re
+import time
 from pathlib import Path
 from aiohttp import web
 from database import DomainError,NOTIFY
@@ -16,8 +17,9 @@ from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 from autopilot import next_slot
 from ai import AIError
 from schedule import when_text
+from texts import BOT,TextEdit,check,current,realign,render,send
 from telegram_service import send_report,notify,drop_channel,ban_user,cancel_and_tell,send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
-from aiogram.exceptions import TelegramAPIError,TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError,TelegramBadRequest,TelegramForbiddenError
 
 log=logging.getLogger(__name__)
 STATIC=Path(__file__).with_name('static')
@@ -451,7 +453,7 @@ async def admin_delete_channel(r):
     ch=await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1 AND deleted_at IS NULL',int(r.match_info['cid']))
     if not ch: raise DomainError('Визитка не найдена.')
     await drop_channel(r.app['bot'],db,ch['id'])
-    await notify(r.app['bot'],ch['owner_id'],f"Администратор удалил визитку «{ch['title']}» из бота.")
+    await notify(r.app['bot'],ch['owner_id'],await render(db,'b_req.admin_removed',channel=ch['title']))
     return response({'ok':True})
 
 async def admin_ban(r):
@@ -469,31 +471,46 @@ async def admin_excuse(r):
     await r.app['db'].excuse(int((await r.json())['channel']))
     return response({'ok':True})
 
-# ---------- wording of the Mini App: originals live in texts.json, admins' versions in the database ----------
+# ---------- wording: originals live in texts.json (Mini App) and bot_texts.json (chat), admins' versions in the database ----------
 CATALOG=json.loads((STATIC/'texts.json').read_text('utf-8'))
-SLOT=re.compile(r'\{(\w+)\}')
 VERSION=hashlib.md5(b''.join((STATIC/f).read_bytes() for f in ('app.js','style.css'))).hexdigest()[:10]
 
 async def admin_texts(r):
     require_admin(r)
-    return response({'groups':CATALOG['groups'],'defaults':CATALOG['texts'],'changed':await r.app['db'].ui_texts()})
+    db=r.app['db']
+    return response({'groups':CATALOG['groups'],'bot_groups':BOT['groups'],'defaults':{**CATALOG['texts'],**BOT['texts']},
+                     'changed':await db.ui_texts(),'entities':await db.ui_entities()})
 
 async def admin_set_text(r):
     require_admin(r)
     d=await r.json()
     key,value=d['key'],d.get('value')
-    if key not in CATALOG['texts']: raise DomainError('Такого текста нет.')
-    original=CATALOG['texts'][key]
+    db,bot=r.app['db'],key in BOT['texts']
+    original=(BOT if bot else CATALOG)['texts'].get(key)
+    if original is None: raise DomainError('Такого текста нет.')
     if value is not None:
         value=str(value).replace('\r\n','\n').strip()
-        if not value or value==original: value=None
-    if value is not None:
-        if len(value)>1000: raise DomainError('Слишком длинный текст: не больше 1000 символов.')
-        need=set(SLOT.findall(original))
-        if set(SLOT.findall(value))!=need:
-            raise DomainError('Оставьте вставки в фигурных скобках как есть: '+', '.join('{%s}'%x for x in sorted(need)) if need else 'В этом тексте не может быть вставок в фигурных скобках.')
-    await r.app['db'].set_ui_text(r['user'],key,value)
-    return response({'key':key,'value':value or original,'changed':value is not None})
+        # typed in the app as plain text: premium emoji and bold of the untouched parts stay
+        value=check(original,realign(await current(db,key),value) if bot else value)
+    ents=getattr(value,'entities',[])
+    await db.set_ui_text(r['user'],key,value,ents)
+    return response({'key':key,'value':value or original,'changed':value is not None,'entities':ents})
+
+async def admin_compose_text(r):
+    """Premium emoji cannot be typed in the app, so the admin sends the new wording to the bot as a message."""
+    require_admin(r)
+    key=(await r.json())['key']
+    if key not in BOT['texts']: raise DomainError('Такого текста нет.')
+    bot,user=r.app['bot'],r['user']
+    try:
+        await bot.send_message(user,'Пришлите новый текст одним сообщением: можно с премиум-эмодзи, жирным, курсивом, цитатой и ссылками. '
+            'Слова в фигурных скобках оставьте, вместо них подставятся данные. Сейчас текст такой, его можно скопировать и поправить ↓\n/cancel — отмена.')
+        await send(bot.send_message,user,text=await current(r.app['db'],key))
+    except TelegramForbiddenError:
+        raise DomainError('Сначала нажмите /start в чате с ботом.')
+    state=r.app['dp'].fsm.get_context(bot=bot,chat_id=user,user_id=user)
+    await state.set_state(TextEdit.wait);await state.set_data({'key':key,'at':time.time()})
+    return response({'ok':True})
 
 def routes(app):
     app.router.add_get('/',index)
@@ -532,6 +549,7 @@ def routes(app):
     app.router.add_post('/api/admin/excuse',admin_excuse)
     app.router.add_get('/api/admin/texts',admin_texts)
     app.router.add_put('/api/admin/texts',admin_set_text)
+    app.router.add_post('/api/admin/texts/compose',admin_compose_text)
 
 async def index(r):
     """The page comes with its wording inside: no extra request and no flash of the original text."""

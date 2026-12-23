@@ -4,6 +4,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramFor
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, LinkPreviewOptions, WebAppInfo
 from database import DomainError
 from schedule import when_text
+from texts import render,send
 
 log=logging.getLogger(__name__)
 
@@ -24,17 +25,11 @@ def post_url(ch):
     cid=str(ch['tg_channel_id'])
     return f"https://t.me/c/{cid[4:] if cid.startswith('-100') else abs(int(cid))}/{ch['promo_post_message_id']}"
 
-def rating_text(r):
-    """Reliability line of a card; None = has not hosted anybody's post yet."""
-    if not r: return 'новый канал, завершённых ВП ещё нет'
-    return f"{r['score']}% (додержано постов: {r['ok']}, снято раньше срока: {r['broken']})"
-
-def card(ch,rating=False):
-    return (f"{ch['title']}\nПДП: {ch['subs_count']} · порог: {ch['min_subs']}\n"
-            +('' if rating is False else f"Надёжность: {rating_text(rating)}\n")+
-            f"DNI: {', '.join(ch['dni_words']) or '—'}\n"
-            f"Размещение чужого поста: {ch['vp_duration_hours']} ч\n"
-            f"РТ-пост: {post_url(ch)}")[:3500]
+async def card(db,ch):
+    r=await db.rating(ch['id'])   # None = has not hosted anybody's post yet
+    rating=await (render(db,'b_card.rating',percent=r['score'],kept=r['ok'],broken=r['broken']) if r else render(db,'b_card.rating_new'))
+    return await render(db,'b_card.card',channel=ch['title'],subs=ch['subs_count'],minimum=ch['min_subs'],rating=rating,
+                        dni=(', '.join(ch['dni_words']) or '—')[:1500],hours=ch['vp_duration_hours'],link=post_url(ch))
 
 def keyboard(*rows):
     """Rows of (label, callback_data) tuples or ready-made InlineKeyboardButtons."""
@@ -49,7 +44,7 @@ def app_button(label,url):
 
 async def notify(bot,user,text,markup=None):
     try:
-        await bot.send_message(user,text,reply_markup=markup,link_preview_options=LinkPreviewOptions(is_disabled=True))
+        await send(bot.send_message,user,text=text,reply_markup=markup,link_preview_options=LinkPreviewOptions(is_disabled=True))
     except TelegramAPIError:
         log.warning('Notification not delivered to %s',user)
 
@@ -57,6 +52,9 @@ async def tell(bot,db,user,kind,text,markup=None):
     """A notification the person may have switched off (kinds: database.NOTIFY)."""
     if (await db.notify_prefs(user))[kind]:
         await notify(bot,user,text,markup)
+
+async def tell_text(bot,db,user,kind,key,markup=None,**values):
+    await tell(bot,db,user,kind,await render(db,key,**values),markup)
 
 async def post_alive(bot,chat_id,message_id):
     """Is our published post still in the channel? True / False / None (could not find out).
@@ -82,7 +80,7 @@ async def drop_channel(bot,db,cid):
     partners=await db.open_partners(cid)
     until=await db.remove_channel(cid)
     for p in partners:
-        await tell(bot,db,p['owner_id'],'cancels',f"Канал «{title}» больше не участвует в боте: заявки и ещё не вышедшие публикации с вашим «{p['title']}» отменены.")
+        await tell(bot,db,p['owner_id'],'cancels',await render(db,'b_req.gone',partner=title,channel=p['title']))
     return until
 
 async def ban_user(bot,db,admin,user):
@@ -97,9 +95,9 @@ async def cancel_and_tell(bot,db,user,did):
     mine,other=(a,b) if a['owner_id']==user else (b,a)
     if other['owner_id']!=user:
         if d['status']=='pending':
-            await tell(bot,db,other['owner_id'],'requests',f"«{mine['title']}» отозвал заявку на ВП с вашим каналом «{other['title']}».")
+            await tell(bot,db,other['owner_id'],'requests',await render(db,'b_req.withdrawn',partner=mine['title'],channel=other['title']))
         else:
-            await tell(bot,db,other['owner_id'],'cancels',f"«{mine['title']}» отменил ВП с вашим каналом «{other['title']}». Посты не выйдут ни у вас, ни у них.")
+            await tell(bot,db,other['owner_id'],'cancels',await render(db,'b_req.cancelled',partner=mine['title'],channel=other['title']))
     return d['status']
 
 async def inspect_channel(bot,chat_id,user):
@@ -164,14 +162,17 @@ async def fetch_promo(bot,user,chat_id,message_id):
         pass
     return extract_promo(m)
 
-async def send_request(bot,db,result,app_url=None,note=None):
+async def send_request(bot,db,result,app_url=None,slot=None):
+    """slot = (when, zone) for a request of the autopilot."""
     if result:
         d,a,b=result
         decision=[('✅ Принять',f"decision:{d['id']}:yes")]+([('⏰ Отложить',f"later:{d['id']}")] if b['accept_mode']=='asap' else [])+[('❌ Отклонить',f"decision:{d['id']}:no")]
         rows=[decision,
               [link_button('Открыть РТ-пост',post_url(a))]]
         if app_url: rows.append([app_button('Открыть в приложении',app_url)])
-        text=f"Входящая заявка ВП для «{b['title']}»\n\n"+card(a,await db.rating(a['id']))+(f"\n\n{note}" if note else '')
+        about=await card(db,a)
+        text=(await render(db,'b_req.incoming_auto',channel=b['title'],card=about,when=slot[0],zone=slot[1]) if slot else
+              await render(db,'b_req.incoming',channel=b['title'],card=about))
         await tell(bot,db,b['owner_id'],'requests',text,keyboard(*rows))
 
 def soon(t):
@@ -185,25 +186,18 @@ async def send_decision(bot,db,did,a,b,accepted,auto=False,times=None,postponed=
     """Tell the requester (channel A) what happened and exactly when posts go live."""
     tz=a['tz']
     undo=keyboard([('🚫 Отменить ВП',f"cancel:{did}")])
+    say=lambda key,markup=undo,**v:tell_text(bot,db,a['owner_id'],'decisions',key,markup,partner=b['title'],**v)
     if not accepted:
-        tail=' Автопилот продолжит поиск.' if auto else ' Другие каналы ждут в поиске.'
-        return await tell(bot,db,a['owner_id'],'decisions',f"❌ «{b['title']}» отклонил заявку на ВП с вашим каналом «{a['title']}».{tail}")
+        return await say('b_req.declined_auto' if auto else 'b_req.declined',None,channel=a['title'])
     if auto:
         slot=(times or {}).get('slot')
-        when=f" Публикации — в ближайший слот автопилота ({when_text(slot,tz)})." if slot else ' Публикации — в слот автопилота.'
-        return await tell(bot,db,a['owner_id'],'decisions',f"✅ «{b['title']}» принял заявку автопилота.{when}",undo)
-    mine,theirs=times[a['id']],times[b['id']]
-    lines=[f"✅ «{b['title']}» принял вашу заявку на ВП."]
-    if postponed:
-        lines.append(f"Они отложили публикацию: ваш пост у них — {at_text(theirs,tz)}, их пост у вас — {at_text(mine,tz)}. Поставил в очередь.")
-    else:
-        lines.append(f"Ваш пост у них выйдет {at_text(theirs,tz)}, их пост у вас — {at_text(mine,tz)} (по расписанию вашего канала). Всё в очереди, ничего делать не нужно.")
-    await tell(bot,db,a['owner_id'],'decisions',' '.join(lines),undo)
+        return await (say('b_req.accepted_auto',when=when_text(slot,tz)) if slot else say('b_req.accepted_auto_noslot'))
+    await say('b_req.accepted_later' if postponed else 'b_req.accepted',theirs=at_text(times[b['id']],tz),mine=at_text(times[a['id']],tz))
 
 async def send_release(bot,db,deal,a,b,times):
     """Autopilot slot reached: tell the partner exactly when both posts go live."""
-    await tell(bot,db,b['owner_id'],'posts',f"ВП с «{a['title']}» (автопилот): их пост у вас выйдет {at_text(times[b['id']],b['tz'])}, "
-                                    f"ваш пост у них — {at_text(times[a['id']],b['tz'])}. Всё в очереди.")
+    await tell_text(bot,db,b['owner_id'],'posts','b_post.auto_out',partner=a['title'],
+                    mine=at_text(times[b['id']],b['tz']),theirs=at_text(times[a['id']],b['tz']))
 
 async def backfill_previews(db,bot,pause=0.6):
     """Channels registered before previews existed: read their RT post once more."""
@@ -264,12 +258,10 @@ async def notify_post_edited(bot,db,ch):
         elif row['cancellable']:
             buttons.append([('🚫 Отменить ВП',f"cancel:{row['deal_id']}")])
         buttons.append([('🔕 Не уведомлять об изменениях','edits:off')])
-        note=('Заявка ещё ждёт ответа.' if row['status']=='pending' else
-              ('Опубликованные ранее копии не изменятся; то, что ещё в очереди, выйдет уже в новой версии.' if row['cancellable']
-               else 'Уже опубликованные копии не изменятся.'))
-        await notify(bot,user,f"✏️ Канал «{ch['title']}» изменил свой РТ-пост (ВП с «{row['partner_title']}»). Вот как он выглядит теперь ↓\n{note}")
+        key='b_edit.pending' if row['status']=='pending' else 'b_edit.queued' if row['cancellable'] else 'b_edit.published'
+        await notify(bot,user,await render(db,key,partner=ch['title'],channel=row['partner_title']))
         try:
             await bot.copy_message(chat_id=user,from_chat_id=ch['tg_channel_id'],message_id=ch['promo_post_message_id'],
                                    reply_markup=keyboard(*[b for b in buttons if b]))
         except TelegramAPIError:
-            await notify(bot,user,(ch['promo_text'] or 'Не удалось показать пост — откройте его по ссылке.')[:3500],keyboard(*[b for b in buttons if b]))
+            await notify(bot,user,(ch['promo_text'] or '')[:3500] or await render(db,'b_edit.no_preview'),keyboard(*[b for b in buttons if b]))

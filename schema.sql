@@ -127,3 +127,4 @@ CREATE INDEX IF NOT EXISTS queue_target ON post_queue(target_channel_id);
 CREATE TABLE IF NOT EXISTS ui_texts (
  key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_by BIGINT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE ui_texts ADD COLUMN IF NOT EXISTS entities JSONB;   -- formatting and premium emoji of the bot's messages
