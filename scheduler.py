@@ -1,16 +1,26 @@
+import asyncio
 import logging
 from datetime import timedelta
-from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramServerError
 from telegram_service import tell_text, inspect_channel, post_alive, keyboard
 from database import DomainError
+from schedule import next_allowed,policy_of
 
 log=logging.getLogger(__name__)
 
 class Worker:
-    def __init__(self,db,bot,mode):
+    def __init__(self,db,bot,mode,moderator=None):
         self.db=db
         self.bot=bot
         self.mode=mode
+        self.moderator=moderator
+        self.stopping=False
+        self.idle=asyncio.Event();self.idle.set()
+
+    async def stop(self):
+        """Before a restart: finish the post in hand, take no new ones. A send cut in half is a post nobody will delete."""
+        self.stopping=True
+        await self.idle.wait()
 
     async def report(self,c,job,key,kind='problems',**values):
         rows=await c.fetch('''SELECT DISTINCT owner_id FROM channels WHERE id IN
@@ -33,9 +43,11 @@ class Worker:
         async with self.db.pool.acquire() as c:
             if not await c.fetchval('SELECT pg_try_advisory_lock(81003)'):
                 return
+            self.idle.clear()
             try:
                 # A crash between Telegram's send and DB commit is ambiguous.
                 # Never resend an ambiguous publication automatically.
+                await c.execute("UPDATE post_queue SET status='waiting_publish' WHERE status='publishing' AND unsent")
                 stale=await c.fetch("""UPDATE post_queue SET status='failed',error='Publication result unknown after restart'
                   WHERE status='publishing' RETURNING *""")
                 for job in stale:
@@ -47,13 +59,19 @@ class Worker:
                        ch.post_interval_minutes FROM post_queue q JOIN channels ch ON ch.id=q.target_channel_id
                        WHERE q.status='published' AND q.scheduled_delete_at<=now()
                        ORDER BY q.scheduled_delete_at LIMIT 1""")
-                    if not job: break
-                    await self.delete(c,job)
+                    if not job or self.stopping: break
+                    try:
+                        await self.delete(c,job)
+                    except Exception:              # one broken job must not hold up everybody else's deadlines
+                        log.exception('Deleting job %s failed',job['id'])
+                        await c.execute("UPDATE post_queue SET scheduled_delete_at=now()+interval '5 minutes' WHERE id=$1",job['id'])
                 for _ in range(50):
+                    if self.stopping: break
                     async with c.transaction():
                         await c.execute('SELECT pg_advisory_xact_lock(81002)')
                         job=await c.fetchrow("""SELECT q.*,ch.tg_channel_id,ch.owner_id,ch.title,ch.username,
-                           ch.post_interval_minutes FROM post_queue q JOIN channels ch ON ch.id=q.target_channel_id
+                           ch.post_interval_minutes,ch.accept_mode,ch.window_days,ch.window_from,ch.window_to,ch.tz,now() AS now
+                           FROM post_queue q JOIN channels ch ON ch.id=q.target_channel_id
                            WHERE q.status='waiting_publish' AND q.scheduled_publish_at<=now()
                            AND NOT EXISTS (SELECT 1 FROM post_queue p WHERE p.target_channel_id=q.target_channel_id
                              AND p.status='waiting_publish' AND (p.scheduled_publish_at,p.id)<(q.scheduled_publish_at,q.id))
@@ -61,34 +79,68 @@ class Worker:
                              AND p.published_at + make_interval(mins=>coalesce(q.spacing_minutes,ch.post_interval_minutes)) > now())
                            ORDER BY q.scheduled_publish_at,q.id LIMIT 1""")
                         if not job: break
-                        await c.execute("UPDATE post_queue SET status='publishing',claimed_at=now() WHERE id=$1",job['id'])
+                        if job['spacing_minutes'] is None and job['now']-job['scheduled_publish_at']>timedelta(minutes=30):
+                            later=next_allowed(policy_of(job),job['now'])      # the bot was down and the channel's hours are over
+                            if later>job['now']:
+                                await c.execute('UPDATE post_queue SET scheduled_publish_at=$2 WHERE id=$1',job['id'],later)
+                                continue
+                        await c.execute("UPDATE post_queue SET status='publishing',claimed_at=now(),unsent=true WHERE id=$1",job['id'])
                     await self.publish(c,job)
             finally:
+                self.idle.set()
                 await c.execute('SELECT pg_advisory_unlock(81003)')
 
     async def cancel_waiting(self,c,did):
         await c.execute("""UPDATE post_queue SET status='failed',error='Counterpart publication failed'
           WHERE deal_id=$1 AND status='waiting_publish'""",did)
 
+    async def again(self,c,job,seconds):
+        await c.execute("""UPDATE post_queue SET status='waiting_publish',attempts=attempts+1,
+            scheduled_publish_at=now()+make_interval(secs=>$2) WHERE id=$1""",job['id'],float(seconds))
+
+    async def swapped(self,c,job):
+        """The post was edited after the partner had agreed. -> 'bad' (falls under their DNI now), 'wait' or None.
+        No verdict within an hour: publish, the partner was told about the edit and had that hour to cancel."""
+        if not self.moderator: return None
+        src=await c.fetchrow('SELECT * FROM channels WHERE tg_channel_id=$1',job['source_chat_id'])
+        dst=await c.fetchrow('SELECT * FROM channels WHERE id=$1',job['target_channel_id'])
+        agreed=await c.fetchval('SELECT decided_at FROM vp_deals WHERE id=$1',job['deal_id'])
+        changed=src and src['promo_changed_at']
+        if not changed or not agreed or changed<=agreed: return None
+        verdict=await self.moderator.verdict(src,dst)
+        if verdict is None and job['now']-changed<timedelta(hours=1): return 'wait'
+        return 'bad' if verdict is False else None
+
     async def publish(self,c,job):
+        edited=await self.swapped(c,job)
+        if edited=='wait': return await self.again(c,job,180)
+        if edited=='bad':
+            await c.execute("UPDATE post_queue SET status='failed',error='Edited post hits DNI' WHERE id=$1",job['id'])
+            await self.db.void(c,job['deal_id'],'Counterpart publication failed')
+            await self.settle(c,job['deal_id'])
+            return await self.report(c,job,'b_post.changed',channel=job['title'])
+        sending=False
         try:
             await inspect_channel(self.bot,job['tg_channel_id'],job['owner_id'])
             source_owner=await c.fetchval('SELECT owner_id FROM channels WHERE tg_channel_id=$1',job['source_chat_id'])
             if source_owner is None:
                 raise DomainError('Source channel not found')
             await inspect_channel(self.bot,job['source_chat_id'],source_owner)
+            await c.execute('UPDATE post_queue SET unsent=false WHERE id=$1',job['id']);sending=True
             method=self.bot.forward_message if self.mode=='forward' else self.bot.copy_message
             result=await method(chat_id=job['tg_channel_id'],from_chat_id=job['source_chat_id'],
                                 message_id=job['source_message_id'])
         except TelegramRetryAfter as e:
-            await c.execute("""UPDATE post_queue SET status='waiting_publish',
-               scheduled_publish_at=now()+make_interval(secs=>$2) WHERE id=$1""",job['id'],float(e.retry_after))
-            return
+            return await self.again(c,job,e.retry_after)
         except (TelegramAPIError,DomainError) as e:
+            shaky=isinstance(e,(TelegramNetworkError,TelegramServerError))
+            if shaky and not sending and job['attempts']<60:      # nothing was sent yet: safe to try again for two hours
+                return await self.again(c,job,120)
             await c.execute("UPDATE post_queue SET status='failed',error=$2 WHERE id=$1",job['id'],str(e)[:500])
-            await self.cancel_waiting(c,job['deal_id'])
+            if shaky and sending: await self.cancel_waiting(c,job['deal_id'])     # it may be up: people have to look
+            else: await self.db.void(c,job['deal_id'],'Counterpart publication failed')
             await self.settle(c,job['deal_id'])
-            await self.report(c,job,'b_post.failed',channel=job['title'])
+            await self.report(c,job,'b_post.unsure' if shaky and sending else 'b_post.failed',**({} if shaky and sending else {'channel':job['title']}))
             return
         await c.execute("""UPDATE post_queue SET status='published',published_at=now(),published_message_id=$2,
             scheduled_delete_at=now()+make_interval(hours=>duration_hours) WHERE id=$1""",job['id'],result.message_id)
@@ -111,6 +163,8 @@ class Worker:
                     alive=await post_alive(self.bot,job['tg_channel_id'],job['published_message_id'])
                 except TelegramRetryAfter:
                     return
+                if alive is None and not job['access_lost_at']: await self.access_lost(c,job)
+                if alive and job['access_lost_at']: await c.execute('UPDATE post_queue SET access_lost_at=NULL WHERE id=$1',job['id'])
                 if alive is False and job['missing_since']:
                     await self.removed_early(c,job)
                     continue
@@ -118,6 +172,19 @@ class Worker:
                     seen_at=CASE WHEN $2::boolean THEN now() ELSE seen_at END,
                     missing_since=CASE WHEN $2::boolean THEN NULL WHEN NOT $2::boolean THEN coalesce(missing_since,now())
                       ELSE missing_since END WHERE id=$1""",job['id'],alive)
+
+    async def access_lost(self,c,job):
+        """The host threw the bot out, so its promise cannot be checked: the partner may take the other post down."""
+        try:
+            await inspect_channel(self.bot,job['tg_channel_id'],job['owner_id']);return
+        except (DomainError,TelegramBadRequest,TelegramForbiddenError): pass
+        except TelegramAPIError: return
+        await c.execute('UPDATE post_queue SET access_lost_at=now() WHERE id=$1',job['id'])
+        other=await c.fetchrow("""SELECT q.id,ch.owner_id FROM post_queue q JOIN channels ch ON ch.id=q.target_channel_id
+            WHERE q.deal_id=$1 AND q.id<>$2 AND q.status='published'""",job['deal_id'],job['id'])
+        if other:
+            await tell_text(self.bot,self.db,other['owner_id'],'problems','b_early.no_access',
+                keyboard([('🗑 Снять их пост у меня',f"takedown:{other['id']}")]),partner=job['title'])
 
     async def removed_early(self,c,job):
         """Confirmed: the channel dropped the partner's post before its time."""
@@ -146,9 +213,8 @@ class Worker:
             return
         except TelegramAPIError as e:
             # Retry transport failures; permanent errors (including missing post) are terminal.
-            from aiogram.exceptions import TelegramNetworkError, TelegramServerError
             if isinstance(e,(TelegramNetworkError,TelegramServerError)) and job['published_at']:
-                if (await c.fetchval('SELECT now()')) < job['published_at']+timedelta(hours=47):
+                if (await c.fetchval('SELECT now()')) < job['published_at']+timedelta(days=7):   # channel admins may delete posts of any age
                     await c.execute("UPDATE post_queue SET scheduled_delete_at=now()+interval '2 minutes' WHERE id=$1",job['id'])
                     return
             if 'not found' in str(e).lower():

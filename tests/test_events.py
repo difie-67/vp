@@ -94,8 +94,9 @@ class Events(unittest.IsolatedAsyncioTestCase):
         self.bot.edit_message_reply_markup.side_effect=GONE;await self.w.watch()
         self.bot.edit_message_reply_markup.side_effect=ALIVE;await self.later();await self.w.watch()
         self.assertIsNone((await self.job(self.b))['missing_since'])
-        self.bot.edit_message_reply_markup.side_effect=bad('chat not found');await self.later();await self.w.watch()
-        await self.later();await self.w.watch()
+        self.bot.edit_message_reply_markup.side_effect=bad('chat not found')
+        with patch('scheduler.inspect_channel',new=AsyncMock()):                        # Telegram hiccup: the bot is still an admin there
+            for _ in range(2): await self.later();await self.w.watch()
         self.assertEqual((await self.job(self.b))['status'],'published');self.assertEqual(self.bot.send_message.await_count,0)
     async def test_early_removal(self):
         did=await self.live()

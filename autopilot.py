@@ -35,6 +35,11 @@ class Autopilot:
         async with self.lock:
             rows=await self.db.pool.fetch('''SELECT a.*,c.owner_id,c.title,c.is_active FROM autopilot a
                 JOIN channels c ON c.id=a.channel_id WHERE a.enabled AND ($1::bigint IS NULL OR a.channel_id=$1)''',channel_id)
+            if channel_id is None:       # accepted after the autopilot was switched off: nobody else would publish them
+                for r in await self.db.pool.fetch('''SELECT DISTINCT d.channel_a_id AS id,now() AS now FROM vp_deals d LEFT JOIN autopilot p
+                      ON p.channel_id=d.channel_a_id WHERE d.auto AND d.status='approved' AND d.queued_at IS NULL AND NOT coalesce(p.enabled,false)'''):
+                    for d,a,b,times in await self.db.release_auto(r['id'],r['now'],30):
+                        await send_release(self.bot,self.db,d,a,b,times)
             for ap in rows:
                 try:
                     await self.step(ap)

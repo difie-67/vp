@@ -74,7 +74,14 @@ class Database:
             json.dumps(promo.get('entities') or []),promo.get('link'),promo.get('photo_uid'))
         if not row:
             raise DomainError('Этот канал уже зарегистрирован другим администратором.')
+        await self.follow_promo(row['id'])
         return row['id']
+
+    async def follow_promo(self,cid):
+        """The RT post was replaced: what is still in the queue goes out as the new one. Otherwise the old post could be
+        rewritten unnoticed, because only edits of the current post are watched."""
+        await self.pool.execute('''UPDATE post_queue q SET source_message_id=c.promo_post_message_id FROM channels c WHERE c.id=$1
+            AND q.source_chat_id=c.promo_post_chat_id AND q.status='waiting_publish' AND q.source_message_id<>c.promo_post_message_id''',cid)
 
     async def set_promo(self,user,cid,message_id,promo):
         await self.owned(user,cid)
@@ -89,6 +96,7 @@ class Database:
                 OR promo_photo_uid<>$8) THEN now() ELSE promo_changed_at END
             WHERE id=$1''',cid,message_id,promo.get('text'),
             promo.get('media'),promo.get('photo_id'),json.dumps(promo.get('entities') or []),promo.get('link'),promo.get('photo_uid'))
+        await self.follow_promo(cid)
 
     async def update_settings(self,user,cid,tags,dni,min_subs,duration,interval,active):
         async with self.pool.acquire() as c,c.transaction():
@@ -170,6 +178,8 @@ class Database:
                 if action!='like' or prev!='dislike':
                     raise DomainError('Вернуть можно только пропущенного кандидата.')
             if not b or not await self.eligible(c,a,b,ignore_swipe=revive,admin=admin):
+                if b and await c.fetchval("SELECT EXISTS(SELECT 1 FROM vp_deals WHERE channel_a_id=$1 AND channel_b_id=$2 AND status='pending')",target,cid):
+                    raise DomainError(f"«{b['title']}» уже предложил вам ВП. Ответьте в разделе «Заявки».")   # both pressed at once
                 raise DomainError('Кандидат больше недоступен. Обновите поиск.')
             await c.execute('''INSERT INTO swipes(from_channel_id,to_channel_id,action) VALUES($1,$2,$3)
                 ON CONFLICT(from_channel_id,to_channel_id) DO UPDATE SET action=EXCLUDED.action,created_at=now()''',cid,target,action)
@@ -199,13 +209,21 @@ class Database:
         times={}
         for (target,spacing),source in zip(((a,a_spacing),(b,None)),(b,a)):
             pin=pins.get(target['id'])
-            last=await c.fetchval('''SELECT max(GREATEST(scheduled_publish_at,published_at))
-                FROM post_queue WHERE target_channel_id=$1 AND status<>'failed' ''',target['id'])
             when=max(pin or base,base)
-            if last:
-                when=max(when,last+timedelta(minutes=spacing or target['post_interval_minutes']))
-            if not pin:
-                when=next_allowed(policy_of(target),when)
+            gap=timedelta(minutes=spacing or target['post_interval_minutes'])
+            # the first free place, not "after everything": one post postponed for a month must not hold up the others
+            busy=[r['t'] for r in await c.fetch('''SELECT coalesce(published_at,scheduled_publish_at) AS t FROM post_queue
+                WHERE target_channel_id=$1 AND status<>'failed' AND coalesce(published_at,scheduled_publish_at)>$2 ORDER BY 1''',
+                target['id'],when-gap)]
+            def free(t):
+                for x in busy:
+                    if abs(t-x)<gap: t=x+gap
+                return t
+            when=free(when)
+            while not pin:
+                allowed=next_allowed(policy_of(target),when)
+                if allowed==when: break
+                when=free(allowed)
             await c.execute('''INSERT INTO post_queue(deal_id,target_channel_id,source_chat_id,source_message_id,
                  duration_hours,scheduled_publish_at,spacing_minutes) VALUES($1,$2,$3,$4,$5,$6,$7)''',
                  did,target['id'],source['promo_post_chat_id'],source['promo_post_message_id'],
@@ -237,8 +255,9 @@ class Database:
             if at is not None and b['accept_mode']=='window':
                 raise DomainError('У канала включены разрешённые дни — публикация и так выйдет в ближайшее окно.')
             await c.execute("UPDATE vp_deals SET status='approved',decided_at=now(),postpone_until=$2 WHERE id=$1",did,at)
-            if d['auto']:
-                return a,b,True,True,{'slot':await c.fetchval('SELECT next_run FROM autopilot WHERE channel_id=$1',a['id'])}
+            slot=d['auto'] and await c.fetchrow('SELECT next_run FROM autopilot WHERE channel_id=$1 AND enabled',a['id'])
+            if slot:                 # the autopilot was switched off meanwhile -> an ordinary deal, nobody would release it
+                return a,b,True,True,{'slot':slot['next_run']}
             times=await self.queue_pair(c,did,a,b,at or now,{b['id']:at} if at else None)
             return a,b,True,False,times
 
@@ -301,11 +320,18 @@ class Database:
         if not ids: return {}
         return {u['user_id']:u for u in await self.pool.fetch('SELECT * FROM users WHERE user_id=ANY($1)',ids)}
 
+    async def void(self,c,did,why):
+        """One half of a swap will not happen -> neither does the other: what is waiting is dropped, what is already
+        up comes down with the next tick. Nobody gets advertising for free."""
+        await c.execute("UPDATE post_queue SET status='failed',error=$2 WHERE deal_id=$1 AND status='waiting_publish'",did,why)
+        await c.execute("UPDATE post_queue SET scheduled_delete_at=now() WHERE deal_id=$1 AND status='published' AND scheduled_delete_at>now()",did)
+
     async def close_deals(self,c,cid,why):
         """Cancel everything not yet published for a channel."""
         await c.execute("UPDATE vp_deals SET status='cancelled',decided_at=now() WHERE status='pending' AND (channel_a_id=$1 OR channel_b_id=$1)",cid)
-        await c.execute("""UPDATE post_queue SET status='failed',error=$2 WHERE status='waiting_publish'
-            AND deal_id IN (SELECT id FROM vp_deals WHERE channel_a_id=$1 OR channel_b_id=$1)""",cid,why)
+        for r in await c.fetch("""SELECT DISTINCT deal_id FROM post_queue WHERE status='waiting_publish'
+            AND deal_id IN (SELECT id FROM vp_deals WHERE channel_a_id=$1 OR channel_b_id=$1)""",cid):
+            await self.void(c,r['deal_id'],why)
         await c.execute("""UPDATE vp_deals d SET status='cancelled',completed_at=now() WHERE status='approved'
             AND (channel_a_id=$1 OR channel_b_id=$1) AND NOT EXISTS (SELECT 1 FROM post_queue q WHERE q.deal_id=d.id
             AND q.status IN ('waiting_publish','publishing','published'))""",cid)
@@ -407,7 +433,8 @@ class Database:
         """The partner removed our post early: their post may leave our channel right away, without any penalty."""
         done=await self.pool.fetchval('''UPDATE post_queue q SET scheduled_delete_at=now() FROM channels c
             WHERE q.id=$1 AND c.id=q.target_channel_id AND c.owner_id=$2 AND q.status='published'
-            AND EXISTS(SELECT 1 FROM post_queue o WHERE o.deal_id=q.deal_id AND o.id<>q.id AND o.removed_early_at IS NOT NULL)
+            AND EXISTS(SELECT 1 FROM post_queue o WHERE o.deal_id=q.deal_id AND o.id<>q.id
+              AND (o.removed_early_at IS NOT NULL OR (o.access_lost_at IS NOT NULL AND o.status='published')))
             RETURNING q.id''',job_id,user)
         if not done:
             raise DomainError('Этот пост уже снят или снять его раньше срока нельзя.')

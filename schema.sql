@@ -128,3 +128,7 @@ CREATE TABLE IF NOT EXISTS ui_texts (
  key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_by BIGINT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE ui_texts ADD COLUMN IF NOT EXISTS entities JSONB;   -- formatting and premium emoji of the bot's messages
+-- publishing: retries before the send, "taken but surely not sent yet", lost access to the host channel
+ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS unsent BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS access_lost_at TIMESTAMPTZ;

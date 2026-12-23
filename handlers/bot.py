@@ -19,6 +19,16 @@ router.callback_query.filter(F.message.chat.type=='private')
 router.message.outer_middleware(Guard())
 router.callback_query.outer_middleware(Guard())
 
+async def ack(q,text=None,**kw):
+    """Telegram forgets a press after some seconds. The action is already saved by then, so the partner's
+    notification that follows must not be lost because of it."""
+    try: await q.answer(text,**kw)
+    except TelegramAPIError: pass
+
+async def set_keys(q,reply_markup):
+    try: await q.message.edit_reply_markup(reply_markup=reply_markup)
+    except (TelegramAPIError,AttributeError): pass      # pressed twice, or the message is too old to be changed
+
 class Registration(StatesGroup):
     channel=State()
     dni=State()
@@ -122,7 +132,7 @@ async def minimum(m:Message,state:FSMContext,db:Database):
 
 @router.callback_query(Registration.duration,F.data.in_({'duration:12','duration:24'}))
 async def duration(q:CallbackQuery,state:FSMContext,db:Database):
-    await q.answer()
+    await ack(q)
     await state.update_data(duration=int(q.data.split(':')[1]))
     await state.set_state(Registration.promo)
     await say(q.message,db,'b_reg.promo')
@@ -179,17 +189,19 @@ async def show_candidate(m,user,cid,db,admin=False,ai=None):
 @router.callback_query(F.data.regexp(r'^search:\d+$'))
 async def search(q:CallbackQuery,db:Database,config:Config,moderator=None):
     try: await show_candidate(q.message,q.from_user.id,int(q.data.split(':')[1]),db,await admin_on(db,config,q.from_user.id),moderator)
-    except DomainError as e: return await q.answer(str(e),show_alert=True)
-    await q.answer()
+    except DomainError as e: return await ack(q,str(e),show_alert=True)
+    await ack(q)
 
 @router.callback_query(F.data.regexp(r'^swipe:\d+:\d+:(like|dislike|ban)$'))
 async def swipe(q:CallbackQuery,db:Database,bot:Bot,config:Config,moderator=None):
     _,cid,target,action=q.data.split(':')
     admin=await admin_on(db,config,q.from_user.id)
-    try: result=await db.swipe(q.from_user.id,int(cid),int(target),action,admin)
-    except DomainError as e: return await q.answer(str(e),show_alert=True)
-    await q.answer('Заявка отправлена' if result else 'Сохранено')
-    await q.message.edit_reply_markup(reply_markup=None)
+    try:
+        if moderator and action=='like': await moderator.guard(await db.owned(q.from_user.id,int(cid)),int(target))
+        result=await db.swipe(q.from_user.id,int(cid),int(target),action,admin)
+    except DomainError as e: return await ack(q,str(e),show_alert=True)
+    await ack(q,'Заявка отправлена' if result else 'Сохранено')
+    await set_keys(q,reply_markup=None)
     await send_request(bot,db,result,config.public_url+'/?tab=deals')
     await show_candidate(q.message,q.from_user.id,int(cid),db,admin,moderator)
 
@@ -217,9 +229,9 @@ async def inbox(m:Message,db:Database,config:Config):
 async def decision(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     _,did,action=q.data.split(':')
     try: a,b,accepted,auto,times=await db.decide(q.from_user.id,int(did),action=='yes',await admin_on(db,config,q.from_user.id))
-    except DomainError as e: return await q.answer(str(e),show_alert=True)
-    await q.answer(f"ВП принят — пост выйдет: {when_text(times[b['id']],b['tz'])}" if accepted and not auto else ('ВП принят' if accepted else 'Отклонено'),show_alert=accepted and not auto)
-    await q.message.edit_reply_markup(reply_markup=None)
+    except DomainError as e: return await ack(q,str(e),show_alert=True)
+    await ack(q,f"ВП принят — пост выйдет: {when_text(times[b['id']],b['tz'])}" if accepted and not auto else ('ВП принят' if accepted else 'Отклонено'),show_alert=accepted and not auto)
+    await set_keys(q,reply_markup=None)
     await send_decision(bot,db,int(did),a,b,accepted,auto,times)
 
 POSTPONE={'tonight':('Сегодня 20:00',0,20),'tomorrow':('Завтра 12:00',1,12),'later':('Через 3 дня 12:00',3,12)}
@@ -227,14 +239,14 @@ POSTPONE={'tonight':('Сегодня 20:00',0,20),'tomorrow':('Завтра 12:0
 @router.callback_query(F.data.regexp(r'^later:\d+$'))
 async def later_menu(q:CallbackQuery):
     did=q.data.split(':')[1]
-    await q.answer()
-    await q.message.edit_reply_markup(reply_markup=keyboard(*[[(label,f"postpone:{did}:{key}")] for key,(label,_,_) in POSTPONE.items()],[('← Назад',f"back:{did}")]))
+    await ack(q)
+    await set_keys(q,reply_markup=keyboard(*[[(label,f"postpone:{did}:{key}")] for key,(label,_,_) in POSTPONE.items()],[('← Назад',f"back:{did}")]))
 
 @router.callback_query(F.data.regexp(r'^back:\d+$'))
 async def back(q:CallbackQuery):
     did=q.data.split(':')[1]
-    await q.answer()
-    await q.message.edit_reply_markup(reply_markup=keyboard([('✅ Принять',f"decision:{did}:yes"),('⏰ Отложить',f"later:{did}"),('❌ Отклонить',f"decision:{did}:no")]))
+    await ack(q)
+    await set_keys(q,reply_markup=keyboard([('✅ Принять',f"decision:{did}:yes"),('⏰ Отложить',f"later:{did}"),('❌ Отклонить',f"decision:{did}:no")]))
 
 @router.callback_query(F.data.regexp(r'^postpone:\d+:(tonight|tomorrow|later)$'))
 async def postpone(q:CallbackQuery,db:Database,bot:Bot,config:Config):
@@ -242,14 +254,14 @@ async def postpone(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     from zoneinfo import ZoneInfo
     _,did,key=q.data.split(':')
     deal=await db.pool.fetchrow('SELECT c.tz FROM vp_deals d JOIN channels c ON c.id=d.channel_b_id WHERE d.id=$1',int(did))
-    if not deal: return await q.answer('Заявка не найдена.',show_alert=True)
+    if not deal: return await ack(q,'Заявка не найдена.',show_alert=True)
     _,days,hour=POSTPONE[key]
     zone=ZoneInfo(deal['tz'])
     at=datetime.combine(datetime.now(zone).date()+timedelta(days=days),time(hour),tzinfo=zone)
     try: a,b,accepted,auto,times=await db.decide(q.from_user.id,int(did),True,await admin_on(db,config,q.from_user.id),at)
-    except DomainError as e: return await q.answer(str(e),show_alert=True)
-    await q.answer('ВП принят и отложен',show_alert=False)
-    await q.message.edit_reply_markup(reply_markup=None)
+    except DomainError as e: return await ack(q,str(e),show_alert=True)
+    await ack(q,'ВП принят и отложен',show_alert=False)
+    await set_keys(q,reply_markup=None)
     await send_decision(bot,db,int(did),a,b,True,auto,times,postponed=True)
 
 
@@ -270,7 +282,7 @@ async def rt_post_edited(m:Message,bot:Bot,db:Database):
 @router.callback_query(F.data=='edits:off')
 async def edits_off(q:CallbackQuery,db:Database):
     await db.set_notify_edits(q.from_user.id,False)
-    await q.answer('Уведомления отключены. Включить снова: /notify или в приложении, Каналы → Уведомления.',show_alert=True)
+    await ack(q,'Уведомления отключены. Включить снова: /notify или в приложении, Каналы → Уведомления.',show_alert=True)
 
 @router.message(Command('edits'))
 async def edits_toggle(m:Message,db:Database):
@@ -281,16 +293,16 @@ async def edits_toggle(m:Message,db:Database):
 @router.callback_query(F.data.regexp(r'^cancel:\d+$'))
 async def cancel_deal(q:CallbackQuery,db:Database,bot:Bot):
     try: was=await cancel_and_tell(bot,db,q.from_user.id,int(q.data.split(':')[1]))
-    except DomainError as e: return await q.answer(str(e),show_alert=True)
-    await q.answer('Заявка отозвана' if was=='pending' else 'ВП отменён',show_alert=True)
-    await q.message.edit_reply_markup(reply_markup=None)
+    except DomainError as e: return await ack(q,str(e),show_alert=True)
+    await ack(q,'Заявка отозвана' if was=='pending' else 'ВП отменён',show_alert=True)
+    await set_keys(q,reply_markup=None)
 
 @router.callback_query(F.data.regexp(r'^takedown:\d+$'))
 async def takedown(q:CallbackQuery,db:Database):
     try: await db.release_post(q.from_user.id,int(q.data.split(':')[1]))
-    except DomainError as e: return await q.answer(str(e),show_alert=True)
-    await q.answer('Пост партнёра снимется в течение пары минут.',show_alert=True)
-    await q.message.edit_reply_markup(reply_markup=None)
+    except DomainError as e: return await ack(q,str(e),show_alert=True)
+    await ack(q,'Пост партнёра снимется в течение пары минут.',show_alert=True)
+    await set_keys(q,reply_markup=None)
 
 # ---------- which notifications to receive ----------
 NOTIFY_NAMES={'requests':'Новые заявки','decisions':'Ответы на мои заявки','posts':'Публикации и завершение ВП','cancels':'Отмены ВП',
@@ -307,25 +319,25 @@ async def notify_menu(m:Message,db:Database):
 @router.callback_query(F.data.regexp(r'^notify:[a-z]+$'))
 async def notify_toggle(q:CallbackQuery,db:Database):
     kind=q.data.split(':')[1]
-    if kind not in NOTIFY: return await q.answer('Недоступно.',show_alert=True)
+    if kind not in NOTIFY: return await ack(q,'Недоступно.',show_alert=True)
     on=not (await db.notify_prefs(q.from_user.id))[kind]
     await db.set_notify(q.from_user.id,kind,on)
-    await q.answer('Включено' if on else 'Выключено')
-    await q.message.edit_reply_markup(reply_markup=await notify_keyboard(db,q.from_user.id))
+    await ack(q,'Включено' if on else 'Выключено')
+    await set_keys(q,reply_markup=await notify_keyboard(db,q.from_user.id))
 
 # ---------- admins: one-tap actions under a report ----------
 @router.callback_query(F.data.regexp(r'^adm:(del|ban):\d+$'))
 async def admin_action(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     if q.from_user.id not in config.admin_ids:
-        return await q.answer('Недоступно.',show_alert=True)
+        return await ack(q,'Недоступно.',show_alert=True)
     _,kind,ident=q.data.split(':');ident=int(ident)
     if kind=='ban':
-        if ident in config.admin_ids: return await q.answer('Администратора заблокировать нельзя.',show_alert=True)
+        if ident in config.admin_ids: return await ack(q,'Администратора заблокировать нельзя.',show_alert=True)
         await ban_user(bot,db,q.from_user.id,ident)
-        await q.answer(f'Пользователь {ident} заблокирован, его визитки удалены.',show_alert=True)
+        await ack(q,f'Пользователь {ident} заблокирован, его визитки удалены.',show_alert=True)
     else:
         ch=await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1 AND deleted_at IS NULL',ident)
-        if not ch: return await q.answer('Визитка уже удалена.',show_alert=True)
+        if not ch: return await ack(q,'Визитка уже удалена.',show_alert=True)
         await drop_channel(bot,db,ident)
         await notify(bot,ch['owner_id'],await render(db,'b_req.admin_removed',channel=ch['title']))
-        await q.answer('Визитка удалена.',show_alert=True)
+        await ack(q,'Визитка удалена.',show_alert=True)

@@ -9,8 +9,14 @@ from aiohttp.abc import AbstractResolver
 
 MAX_IMAGE=6*1024*1024
 UA='TelegramBot (like TwitterBot)'
-OG=re.compile(rb'<meta[^>]+?(?:property|name)=["\'](?:og:image(?::url)?|twitter:image)["\'][^>]*?>',re.I)
+OG=re.compile(rb'<meta[^<>]{1,600}?(?:property|name)=["\'](?:og:image(?::url)?|twitter:image)["\'][^<>]{0,2000}>',re.I)
+BUSY=asyncio.Semaphore(4)   # pictures are up to 6 MB each and the host has 512 MB in all
 CONTENT=re.compile(rb'content=["\']([^"\']+)["\']',re.I)
+
+def public(address):
+    ip=ipaddress.ip_address(address)
+    ip=getattr(ip,'ipv4_mapped',None) or ip
+    return ip.is_global and not ip.is_multicast
 
 class PublicOnlyResolver(AbstractResolver):
     """Refuses to connect to private, loopback or otherwise non-public addresses (checked at connect time)."""
@@ -18,7 +24,7 @@ class PublicOnlyResolver(AbstractResolver):
         infos=await asyncio.get_running_loop().getaddrinfo(host,port,type=socket.SOCK_STREAM)
         out=[]
         for fam,_,_,_,addr in infos:
-            if not ipaddress.ip_address(addr[0]).is_global:
+            if not public(addr[0]):
                 raise OSError('non-public address')
             out.append({'hostname':host,'host':addr[0],'port':port,'family':fam,'proto':0,'flags':socket.AI_NUMERIC_HOST})
         return out
@@ -30,7 +36,7 @@ def allowed(url):
     if p.scheme not in ('http','https') or not p.hostname or p.port not in (None,80,443):
         return False
     try:
-        return ipaddress.ip_address(p.hostname).is_global   # literal IPs bypass the resolver
+        return public(p.hostname)   # literal IPs bypass the resolver
     except ValueError:
         return True
 
@@ -59,7 +65,7 @@ async def fetch_image(url):
     """-> (bytes, content_type) of the picture the link preview would show, or None."""
     try:
         timeout=aiohttp.ClientTimeout(total=10)
-        async with aiohttp.ClientSession(timeout=timeout,connector=aiohttp.TCPConnector(resolver=PublicOnlyResolver())) as s:
+        async with BUSY,aiohttp.ClientSession(timeout=timeout,connector=aiohttp.TCPConnector(resolver=PublicOnlyResolver())) as s:
             got=await get(s,url,MAX_IMAGE)
             if not got:
                 return None

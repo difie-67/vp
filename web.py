@@ -18,7 +18,7 @@ from autopilot import next_slot
 from ai import AIError
 from schedule import when_text
 from texts import BOT,TextEdit,check,current,realign,render,send
-from telegram_service import send_report,notify,drop_channel,ban_user,cancel_and_tell,send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
+from telegram_service import send_report,send_release,notify_post_edited,notify,drop_channel,ban_user,cancel_and_tell,send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
 from aiogram.exceptions import TelegramAPIError,TelegramBadRequest,TelegramForbiddenError
 
 log=logging.getLogger(__name__)
@@ -27,6 +27,26 @@ STATIC=Path(__file__).with_name('static')
 def response(value,status=200):
     return web.json_response(value,status=status,dumps=lambda v:json.dumps(v,default=str,ensure_ascii=False))
 
+class Limits:
+    """Token buckets per person: normal use never notices them, a script does."""
+    RULES={'any':(240,4),'heavy':(20,1/15)}      # burst, refill per second; heavy = several calls to Telegram each
+    def __init__(self): self.left={}
+    def take(self,user,kind='any',n=1):
+        size,rate=self.RULES[kind];now=time.monotonic()
+        have,at=self.left.get((user,kind),(size,now));have=min(size,have+(now-at)*rate)
+        ok=have>=n;self.left[(user,kind)]=(have-n if ok else have,now)
+        if len(self.left)>5000: self.left={k:v for k,v in self.left.items() if now-v[1]<600}
+        return ok
+
+def heavy(r):
+    if not r.app['limits'].take(r['user'],'heavy'): raise DomainError('Слишком много действий подряд. Подождите минуту.')
+
+def keep_small(cache,limit,size):
+    """Oldest out first, by weight: the host has 512 MB in all."""
+    total=sum(size(v) for v in cache.values())
+    while cache and total>limit: total-=size(cache.pop(next(iter(cache))))
+
+NO_PICTURE={}   # links without a usable picture -> when to look again
 EMOJI={}   # custom emoji id -> {'t':'img'|'video','u':data URL}
 PHOTOS={}  # file_id -> (bytes, content_type); small in-memory cache for card backgrounds
 
@@ -88,6 +108,8 @@ async def api_auth(req,handler):
         req['user']=tg['id']
     except (ValueError,TypeError,KeyError):
         return response({'error':'Откройте приложение из Telegram заново.'},401)
+    if not req.app['limits'].take(req['user']):
+        return response({'error':'Слишком много запросов. Подождите немного.'},429)
     db=req.app['db']
     if req['user'] in db.banned and req['user'] not in req.app['config'].admin_ids:
         return response({'error':'Доступ закрыт администратором.'},403)
@@ -144,6 +166,7 @@ async def create_channel(r):
     d=await r.json()
     tags,dni,minimum,duration=check_rules(d)
     ref,mid=parse_post_link(d['post_link'])
+    heavy(r)
     bot,db=r.app['bot'],r.app['db']
     chat,count=await inspect_channel(bot,ref,r['user'])
     existing=await db.pool.fetchval('SELECT owner_id FROM channels WHERE tg_channel_id=$1 AND deleted_at IS NULL',chat.id)
@@ -168,10 +191,13 @@ async def candidates(r):
     found=await ai.select(own,rows) if ai else {'ready':rows,'checking':0,'more':False,'steps':[],'stage':'queue'}
     ready=found.pop('ready')
     return response({**found,'items':await pubs(r,ready[:PAGE]),'more':found['more'] or len(ready)>PAGE,
-                     'version':version,'paused':bool(ai and ai.client.paused)})
+                     'version':version,'paused':bool(ai and (ai.client.paused or found.get('limited')))})
 
 async def swipe(r):
     data=await r.json()
+    ai=r.app.get('moderator')
+    if ai and data['action']=='like':       # cards are filtered, but anybody can call the address directly
+        await ai.guard(await r.app['db'].owned(r['user'],int(r.match_info['cid'])),int(data['target']))
     result=await r.app['db'].swipe(r['user'],int(r.match_info['cid']),int(data['target']),data['action'],await admin_flag(r),
                                    data.get('revive') is True)
     await send_request(r.app['bot'],r.app['db'],result,r.app['config'].public_url+'/?tab=deals')
@@ -241,6 +267,7 @@ async def photo(r):
     key=ch and (ch['promo_photo_id'] or ch['promo_link'])
     if not key:
         raise web.HTTPNotFound()
+    if NO_PICTURE.get(key,0)>time.time(): raise web.HTTPNotFound()
     if key not in PHOTOS:
         if ch['promo_photo_id']:
             bot=r.app['bot']
@@ -252,10 +279,14 @@ async def photo(r):
         kind=image_type(data)
         if not kind:
             log.warning('Channel %s: the post picture is not a raster image (%s bytes)',cid,len(data))
+            NO_PICTURE[key]=time.time()+900
+            if len(NO_PICTURE)>1000: NO_PICTURE.clear()
             raise web.HTTPNotFound()
         PHOTOS[key]=(data,kind)
-        while len(PHOTOS)>80: PHOTOS.pop(next(iter(PHOTOS)))
-    data,kind=PHOTOS[key]
+        got=PHOTOS[key]
+        keep_small(PHOTOS,40_000_000,lambda v:len(v[0]))
+    else: got=PHOTOS[key]
+    data,kind=got
     return web.Response(body=data,content_type=kind,headers=cache)
 
 async def put_banner(r):
@@ -295,13 +326,15 @@ async def emoji(r):
     if not all(x.isdigit() for x in ids): raise ValueError()
     missing=[x for x in ids if x not in EMOJI]
     if missing:
+        heavy(r)
         bot=r.app['bot']
         stickers=await bot.get_custom_emoji_stickers(custom_emoji_ids=missing)
         done=await asyncio.gather(*(one_emoji(bot,x) for x in stickers),return_exceptions=True)
         for st,res in zip(stickers,done):
             if isinstance(res,dict): EMOJI[st.custom_emoji_id]=res
-        while len(EMOJI)>500: EMOJI.pop(next(iter(EMOJI)))
-    return response({x:EMOJI[x] for x in ids if x in EMOJI})
+    found={x:EMOJI[x] for x in ids if x in EMOJI}
+    keep_small(EMOJI,30_000_000,lambda v:len(v['u']))
+    return response(found)
 
 def autopilot_view(ap):
     return {'enabled':ap['enabled'],'weekdays':list(ap['weekdays']),'time':ap['at_time'].strftime('%H:%M'),'tz':ap['tz'],
@@ -337,7 +370,8 @@ async def put_autopilot(r):
     await db.save_autopilot(r['user'],cid,enabled,weekdays,at,d['tz'],quota,gap,next_slot(weekdays,at,d['tz'],now) if enabled else None)
     await db.pool.execute('UPDATE channels SET tz=$2 WHERE id=$1',cid,d['tz'])
     if before and before['enabled'] and not enabled:
-        await db.release_auto(cid,now,gap)   # switched to manual: accepted partners go out right away
+        for deal,a,b,times in await db.release_auto(cid,now,gap):   # switched to manual: accepted partners go out right away
+            await send_release(r.app['bot'],db,deal,a,b,times)
     if enabled:
         task=asyncio.create_task(r.app['autopilot'].tick(cid))   # start searching right now, not at the slot
         r.app['bg'].add(task);task.add_done_callback(r.app['bg'].discard)
@@ -396,6 +430,7 @@ async def settings(r):
     if not 1<=interval<=1440 or type(d['active']) is not bool:
         raise ValueError()
     link=(d.get('post_link') or '').strip()
+    if link or (d['active'] and not channel['is_active']): heavy(r)
     # Telegram round-trips are slow: only talk to it when switching the channel on or replacing the RT post
     if (d['active'] and not channel['is_active']) or link:
         chat,count=await inspect_channel(r.app['bot'],channel['tg_channel_id'],r['user'])
@@ -406,6 +441,8 @@ async def settings(r):
         if target.id!=channel['tg_channel_id']:
             raise DomainError('РТ-пост должен быть из этого же канала.')
         await db.set_promo(r['user'],cid,mid,await fetch_promo(r.app['bot'],r['user'],channel['tg_channel_id'],mid))
+        fresh=await db.owned(r['user'],cid)
+        if fresh['promo_changed_at']!=channel['promo_changed_at']: await notify_post_edited(r.app['bot'],db,fresh)
     if r.app.get('moderator') and sorted(dni)!=sorted(channel['dni_words']):
         r.app['moderator'].forget(cid)
     await db.update_settings(r['user'],cid,tags,dni,minimum,duration,interval,d['active'])
@@ -513,6 +550,7 @@ async def admin_compose_text(r):
     return response({'ok':True})
 
 def routes(app):
+    app['limits']=Limits()
     app.router.add_get('/',index)
     app.router.add_static('/static/',STATIC)
     app.router.add_get('/api/me',me)
