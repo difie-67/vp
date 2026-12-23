@@ -44,9 +44,12 @@ async def webhook(r):
         update=Update.model_validate(await r.json(),context={'bot':r.app['bot']})
     except (ValueError,TypeError):
         raise web.HTTPBadRequest()
-    await r.app['dp'].feed_update(
-        r.app['bot'], update, config=config, db=r.app['db'], moderator=r.app.get('moderator')
-    )
+    try:
+        await r.app['dp'].feed_update(
+            r.app['bot'], update, config=config, db=r.app['db'], moderator=r.app.get('moderator')
+        )
+    except Exception:       # an error answer makes Telegram repeat the same update and hold up the next ones
+        log.exception('Update %s failed',update.update_id)
     return web.Response(text='ok')
 
 async def startup(app):
@@ -60,10 +63,10 @@ async def startup(app):
           BotCommand(command='cancel',description='Отменить действие')])
     await bot.set_webhook(config.public_url+'/webhook',secret_token=config.webhook_secret,
                           allowed_updates=app['dp'].resolve_used_update_types(),max_connections=10)
-    worker=Worker(db,bot,config.post_mode)
     app['moderator']=None
     if config.openrouter_key:
         app['moderator']=Moderator(db,OpenRouter(config.openrouter_key,config.ai_model))
+    app['worker']=worker=Worker(db,bot,config.post_mode,app['moderator'])
     scheduler=AsyncIOScheduler(timezone='UTC')
     scheduler.add_job(worker.tick,'interval',seconds=60,max_instances=1,coalesce=True,misfire_grace_time=60)
     scheduler.add_job(worker.watch,'interval',seconds=120,max_instances=1,coalesce=True)
@@ -79,6 +82,11 @@ async def startup(app):
         await backfill_owners(db,bot)
         await backfill_previews(db,bot)
     app['backfill']=asyncio.create_task(backfills())
+
+async def finish(app):
+    if 'worker' in app:
+        try: await asyncio.wait_for(app['worker'].stop(),15)
+        except asyncio.TimeoutError: log.warning('The queue did not finish in time')
 
 async def cleanup(app):
     if 'scheduler' in app:
@@ -103,10 +111,11 @@ def build(config):
     app.router.add_post('/webhook',webhook)
     routes(app)
     app.on_startup.append(startup)
+    app.on_shutdown.append(finish)
     app.on_cleanup.append(cleanup)
     return app
 
 if __name__=='__main__':
     config=Config.load()
-    web.run_app(build(config),host='0.0.0.0',port=config.port)
+    web.run_app(build(config),host='0.0.0.0',port=config.port,shutdown_timeout=5)   # the host gives 30 seconds in all
 

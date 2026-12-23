@@ -12,13 +12,17 @@ import logging
 import random
 import re
 import time
+import unicodedata
 import aiohttp
+from database import DomainError
 
 log=logging.getLogger(__name__)
 URL='https://openrouter.ai/api/v1/chat/completions'
-TEXT_LIMIT=1200     # characters of a post sent to the model
+TEXT_LIMIT=4096     # the whole post: an ad hidden after a long introduction is still an ad
+BATCH_CHARS=24000   # posts of one request together: the smallest models read about 32k tokens
 BATCH=30            # checks per request: the daily quota counts requests, not checks
 ENOUGH=6            # this many cleared candidates in hand -> nothing new is asked yet
+PERSONAL=300        # new checks one person may cause per day: nobody can use up everybody's quota alone
 REST,REST_AUTO=60,900   # seconds without requests after a failed series: while a person waits / for the autopilot
 
 class AIError(Exception):
@@ -36,6 +40,15 @@ def post_text(ch):
 
 def dni_text(ch):
     return ', '.join(sorted(ch['dni_words']))
+
+# words that make sense only for the one who reads the checks, never for subscribers of a channel
+TAMPER=re.compile(r'''["'`]?\bhit\b["'`]?\s*[:=]\s*(?:true|false)|["']results["']\s*:|</?think>|\bsystem\s*prompt\b|системн\w+\s+промпт
+    |ignore\s+(?:all\s+|any\s+|the\s+)*(?:previous|prior|above)\s+instructions
+    |(?:игнорируй|забудь|не\s+учитывай)\s+(?:все\s+|всё\s+|любые\s+)?(?:предыдущ\w+|прошл\w+|прежн\w+|указан\w+\s+выше)\s+(?:инструкц|указан|правил)''',re.I|re.X)
+
+def tampering(text):
+    text=unicodedata.normalize('NFKC',text)
+    return bool(TAMPER.search(''.join(c for c in text if unicodedata.category(c)!='Cf')))      # no invisible characters inside words
 
 def parse_json(text):
     """Free models like to wrap JSON in prose or code fences."""
@@ -171,6 +184,8 @@ class Moderator:
         self.urgent=set()      # keys a person is waiting for: they go before the autopilot's
         self.current=set()     # keys inside the request being answered right now
         self.task=None
+        self.streak=0          # failed series in a row: every attempt costs quota, so the pauses grow
+        self.spent={}          # (person, day) -> new checks caused
         self.failed_at=None    # end of the last failed series
         self.warmed=False
         self.version,self.event=0,asyncio.Event()
@@ -219,6 +234,34 @@ class Moderator:
         """Both directions of a swap, only where there is a DNI to check: (post owner, DNI owner)."""
         return [(src,dst) for src,dst in ((b,a),(a,b)) if dst['dni_words']]
 
+    def charge(self,person,keys):
+        """Count new checks against the person's daily share. False = the share is used up."""
+        day=int(time.time()//86400);new=[k for k in keys if k not in self.queue]
+        if not new: return True
+        if len(self.spent)>5000: self.spent={k:v for k,v in self.spent.items() if k[1]==day}
+        if self.spent.get((person,day),0)+len(new)>PERSONAL: return False
+        self.spent[(person,day)]=self.spent.get((person,day),0)+len(new)
+        return True
+
+    async def verdict(self,src,dst,person=None):
+        """May the post of `src` appear at `dst`? True / False / None = not checked yet (the check is queued)."""
+        if not dst['dni_words']: return True
+        key=digest(post_text(src),dni_text(dst))
+        known=(await self.db.verdicts([key])).get(key)
+        if known is None and (tampering(post_text(src)) or tampering(dni_text(dst))): return False
+        if known is None:
+            if person and not self.charge(person,[key]): raise DomainError('На сегодня проверок достаточно. Продолжите завтра.')
+            self.queue.setdefault(key,(post_text(src),dni_text(dst),src['id'],dst['id']));self.urgent.add(key);self.kick()
+        return known
+
+    async def guard(self,a,target):
+        """Last look before a request is sent: the post or the DNI may have changed since the card was shown."""
+        b=await self.db.pool.fetchrow('SELECT * FROM channels WHERE id=$1 AND deleted_at IS NULL',target)
+        if not b: raise DomainError('Кандидат больше недоступен. Обновите поиск.')
+        both=[await self.verdict(s,d,a['owner_id']) for s,d in self.pairs(a,b)]
+        if False in both: raise DomainError('Этот канал больше не подходит по DNI.')
+        if None in both: raise DomainError('Пост или DNI изменились, проверяем заново. Попробуйте через минуту.')
+
     async def filter(self,a,rows,**how):
         """-> (candidates cleared by every DNI, how many are being checked)."""
         found=await self.select(a,rows,**how)
@@ -229,7 +272,12 @@ class Moderator:
         when fewer than `enough` are ready: the rest wait until they are really needed."""
         need={b['id']:[(digest(post_text(s),dni_text(d)),s,d) for s,d in self.pairs(a,b)] for b in rows}
         known=await self.db.verdicts([k for checks in need.values() for k,_,_ in checks])
+        for checks in need.values():
+            for k,s,d in checks:
+                if k not in known and (tampering(post_text(s)) or tampering(dni_text(d))):
+                    await self.db.save_verdict(k,False,'Похоже на попытку управлять проверкой','фильтр',s['id'],d['id']);known[k]=False
         ready,unknown=[],[]
+        limited=False
         for b in rows:
             checks=need[b['id']]
             if any(known.get(k) is False for k,_,_ in checks):
@@ -244,6 +292,7 @@ class Moderator:
             for b,missing in unknown:                   # whole pairs only: half a pair shows nobody
                 more=keys|{k for k,_,_ in missing}      # equal DNI lists give one and the same check
                 if len(more)>BATCH: break
+                if not self.charge(a['owner_id'],more-keys): limited=True;break
                 keys=more;asked.append((b,missing))
                 for k,s,d in missing:
                     self.queue.setdefault(k,(post_text(s),dni_text(d),s['id'],d['id']))
@@ -253,10 +302,10 @@ class Moderator:
         steps=[{'channel':b['title'],'theirs':any(d['id']==a['id'] for _,_,d in m),'mine':any(s['id']==a['id'] for _,s,_ in m)}
                for b,m in asked if any(k in self.current for k,_,_ in m)]
         stage='asking' if steps else 'retry' if self.resting(urgent) else 'queue'
-        return {'ready':ready,'checking':len(asked),'more':len(unknown)>len(asked),'steps':steps,'stage':stage}
+        return {'ready':ready,'checking':len(asked) or limited*len(unknown),'limited':limited and not asked,'more':len(unknown)>len(asked),'steps':steps,'stage':stage}
 
     def resting(self,urgent):
-        return self.failed_at is not None and time.monotonic()-self.failed_at<(REST if urgent else REST_AUTO)
+        return self.failed_at is not None and time.monotonic()-self.failed_at<(min(REST*2**max(0,self.streak-1),REST_AUTO) if urgent else REST_AUTO)
 
     def kick(self,urgent=True):
         if (self.task is None or self.task.done()) and not self.resting(urgent):
@@ -268,18 +317,23 @@ class Moderator:
             if not self.warmed: await self.warm()
             while self.queue and failures<4:
                 self.urgent&=self.queue.keys()
-                batch=sorted(self.queue.items(),key=lambda x:x[0] not in self.urgent)[:BATCH]
+                batch,size,seen=[],0,set()
+                for item in sorted(self.queue.items(),key=lambda x:x[0] not in self.urgent)[:BATCH]:
+                    post=item[1][0]
+                    if post not in seen: seen.add(post);size+=len(post)
+                    if batch and size>BATCH_CHARS: break
+                    batch.append(item)
                 self.current={k for k,_ in batch};self.bump()
                 try:
                     await self.check_dni(batch)
-                    failures=0;self.failed_at=None
+                    failures=0;self.failed_at=None;self.streak=0
                 except RateLimited as e:
                     log.warning('AI rate limit: %s',e);return       # keys stay queued, the next kick retries
                 except AIError as e:
                     failures+=1;log.warning('AI check failed: %s',e)
                 finally:
                     self.current=set();self.bump()
-            if failures: self.failed_at=time.monotonic()
+            if failures: self.failed_at=time.monotonic();self.streak+=1
         except Exception:
             self.failed_at=time.monotonic();log.exception('AI queue crashed')
 
