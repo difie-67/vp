@@ -70,6 +70,7 @@ async def startup(app):
     scheduler=AsyncIOScheduler(timezone='UTC')
     scheduler.add_job(worker.tick,'interval',seconds=60,max_instances=1,coalesce=True,misfire_grace_time=60)
     scheduler.add_job(worker.watch,'interval',seconds=120,max_instances=1,coalesce=True)
+    scheduler.add_job(worker.expire,'interval',minutes=10,max_instances=1,coalesce=True)
     scheduler.add_job(worker.refresh,'interval',minutes=10,max_instances=1,coalesce=True)
     app['autopilot']=Autopilot(db,bot,config.public_url+'/?tab=deals',config.admin_ids,app['moderator'])
     scheduler.add_job(app['autopilot'].tick,'interval',seconds=90,max_instances=1,coalesce=True)
