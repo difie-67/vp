@@ -7,6 +7,7 @@ from database import DomainError
 from schedule import next_allowed,policy_of
 
 log=logging.getLogger(__name__)
+ANSWER_TTL=timedelta(days=3)   # an unanswered request closes itself after this
 
 class Worker:
     def __init__(self,db,bot,mode,moderator=None):
@@ -182,6 +183,7 @@ class Worker:
         await c.execute('UPDATE post_queue SET access_lost_at=now() WHERE id=$1',job['id'])
         other=await c.fetchrow("""SELECT q.id,ch.owner_id FROM post_queue q JOIN channels ch ON ch.id=q.target_channel_id
             WHERE q.deal_id=$1 AND q.id<>$2 AND q.status='published'""",job['deal_id'],job['id'])
+        await tell_text(self.bot,self.db,job['owner_id'],'problems','b_early.restore',channel=job['title'])
         if other:
             await tell_text(self.bot,self.db,other['owner_id'],'problems','b_early.no_access',
                 keyboard([('🗑 Снять их пост у меня',f"takedown:{other['id']}")]),partner=job['title'])
@@ -204,6 +206,31 @@ class Worker:
         await tell_text(self.bot,self.db,other['owner_id'],'problems',key,
             keyboard([('🗑 Снять их пост у меня',f"takedown:{other['id']}")]) if other['status']=='published' else None,partner=job['title'],**spent)
 
+    async def never_returned(self,c,job,error):
+        """The deadline came and the bot still cannot reach the host channel: counts as an early removal."""
+        await c.execute("UPDATE post_queue SET status='failed',error=$2,removed_early_at=access_lost_at WHERE id=$1",job['id'],error[:500])
+        await self.settle(c,job['deal_id'])
+        partner=await c.fetchrow('SELECT owner_id,title FROM channels WHERE tg_channel_id=$1',job['source_chat_id'])
+        await tell_text(self.bot,self.db,job['owner_id'],'problems','b_early.not_restored',channel=job['title'],partner=partner['title'])
+        await tell_text(self.bot,self.db,partner['owner_id'],'problems','b_early.partner_not_restored',partner=job['title'])
+
+    async def expire(self):
+        """Requests nobody answered in time are closed, the sender gets one message per channel. Those of a running
+        autopilot are left to the autopilot: it reports them itself and looks for others."""
+        async with self.db.pool.acquire() as c,c.transaction():
+            await c.execute('SELECT pg_advisory_xact_lock(81002)')
+            rows=await c.fetch("""UPDATE vp_deals d SET status='cancelled',decided_at=now() FROM channels a,channels b
+                WHERE d.status='pending' AND d.created_at<now()-$1::interval AND a.id=d.channel_a_id AND b.id=d.channel_b_id
+                AND NOT (d.auto AND a.is_active AND EXISTS(SELECT 1 FROM autopilot p WHERE p.channel_id=a.id AND p.enabled))
+                RETURNING a.id,a.owner_id,a.title,b.id AS partner_id,b.title AS partner""",ANSWER_TTL)
+            for r in rows:      # like an own withdrawal: the pair stays reachable through "skipped earlier"
+                await c.execute("UPDATE swipes SET action='dislike',created_at=now() WHERE from_channel_id=$1 AND to_channel_id=$2 AND action='like'",r['id'],r['partner_id'])
+        mine={}
+        for r in rows: mine.setdefault((r['owner_id'],r['id'],r['title']),[]).append(f"«{r['partner']}»")
+        for (owner,_,title),names in mine.items():
+            await tell_text(self.bot,self.db,owner,'decisions','b_req.expired',channel=title,
+                            names=', '.join(names[:10])+(' и другие' if len(names)>10 else ''))
+
     async def delete(self,c,job):
         try:
             await self.bot.delete_message(job['tg_channel_id'],job['published_message_id'])
@@ -217,6 +244,8 @@ class Worker:
                 if (await c.fetchval('SELECT now()')) < job['published_at']+timedelta(days=7):   # channel admins may delete posts of any age
                     await c.execute("UPDATE post_queue SET scheduled_delete_at=now()+interval '2 minutes' WHERE id=$1",job['id'])
                     return
+            if job['access_lost_at'] and job['access_lost_at']<job['scheduled_delete_at']-timedelta(hours=1):
+                return await self.never_returned(c,job,str(e))
             if 'not found' in str(e).lower():
                 due=job['scheduled_delete_at']
                 if job['missing_since'] and job['missing_since']<due-timedelta(minutes=30):

@@ -145,8 +145,40 @@ class Swap(unittest.IsolatedAsyncioTestCase):
             if chat_id==-1002: raise TelegramForbiddenError(method=None,message='kicked')
         self.bot.edit_message_reply_markup.side_effect=edit
         with patch('scheduler.inspect_channel',AsyncMock(side_effect=DomainError('no'))): await self.w.watch()
-        self.assertEqual([c.args[0] for c in self.bot.send_message.await_args_list],[10]);self.assertIn('потерял доступ',self.sent()[0])
+        self.assertEqual(sorted(c.args[0] for c in self.bot.send_message.await_args_list),[10,20])
+        self.assertTrue(any('потерял доступ' in x for x in self.sent()));self.assertTrue(any('Верните бота' in x for x in self.sent()))
         await self.db.release_post(10,await self.val('SELECT id FROM post_queue WHERE target_channel_id=$1',a))
+    async def hosting_without_access(self):
+        a,b=await self.make();await self.deal(a,b,10,20);await self.tick();self.bot.send_message.reset_mock()
+        await self.db.pool.execute("UPDATE post_queue SET access_lost_at=now()-interval '5 hours',scheduled_delete_at=now() WHERE target_channel_id=$1",b)
+        return a,b
+    async def test_access_never_returned_lowers_reliability(self):
+        for error in (TelegramForbiddenError(method=None,message='kicked'),TelegramBadRequest(method=None,message='message to delete not found')):
+            await self.db.pool.execute(f'TRUNCATE {TABLES} RESTART IDENTITY CASCADE');self.n=0
+            a,b=await self.hosting_without_access();self.bot.delete_message.side_effect=error;await self.tick()
+            self.assertEqual((await self.db.rating(b))['broken'],1);self.assertIsNone(await self.db.rating(a))
+            self.assertEqual(sorted(c.args[0] for c in self.bot.send_message.await_args_list),[10,20])
+            self.bot.delete_message.side_effect=None
+    async def test_access_returned_or_lost_at_the_very_end_is_fine(self):
+        a,b=await self.hosting_without_access();await self.tick();self.assertEqual(await self.db.rating(b),{'ok':1,'broken':0,'score':100})
+        await self.db.pool.execute(f'TRUNCATE {TABLES} RESTART IDENTITY CASCADE');a,b=await self.hosting_without_access()
+        await self.db.pool.execute("UPDATE post_queue SET access_lost_at=now()-interval '20 minutes' WHERE target_channel_id=$1",b)
+        self.bot.delete_message.side_effect=TelegramForbiddenError(method=None,message='kicked');await self.tick();self.assertIsNone(await self.db.rating(b))
+    async def test_unanswered_requests_close_after_three_days(self):
+        a,b,c,d=await self.make(4)
+        for x in (b,c): await self.db.swipe(10,a,x,'like')
+        await self.db.swipe(40,d,b,'like');age=lambda t,w:self.db.pool.execute(f"UPDATE vp_deals SET created_at=now()-interval '{t}' WHERE {w}")
+        await age('2 days 23 hours','true');await self.w.expire();self.assertEqual(self.sent(),[])
+        await age('3 days 1 hour',f'channel_a_id={a}');await self.w.expire();await self.w.expire()
+        self.assertEqual(len(self.sent()),1);self.assertIn('«К2», «К3»',self.sent()[0])      # one message, not one per request
+        with self.assertRaises(DomainError): await self.db.decide(20,1,True)
+        self.assertEqual({x['id'] for x in await self.db.history(10,a)},{b,c});self.assertEqual(await self.val("SELECT count(*) FROM vp_deals WHERE status='pending'"),1)
+        await self.db.swipe(10,a,b,'like',revive=True)
+    async def test_running_autopilot_keeps_its_own_requests(self):
+        a,b=await self.make();save=lambda on:self.db.save_autopilot(10,a,on,[3],T(17),'UTC',1,10,None)
+        await save(True);await self.db.swipe(10,a,b,'like',auto=True);await self.db.pool.execute("UPDATE vp_deals SET created_at=now()-interval '4 days'")
+        await self.w.expire();self.assertEqual(await self.val('SELECT status FROM vp_deals'),'pending')
+        await save(False);await self.w.expire();self.assertEqual(await self.val('SELECT status FROM vp_deals'),'cancelled')
     async def test_replaced_post_goes_out_as_the_new_one(self):
         a,b=await self.make();await self.deal(a,b,10,20);await self.db.set_promo(10,a,77,{'text':'Новый','media':'text','entities':[]})
         self.assertEqual(await self.val('SELECT source_message_id FROM post_queue WHERE target_channel_id=$1',b),77)
