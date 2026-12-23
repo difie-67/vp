@@ -1,7 +1,7 @@
 import logging
 from datetime import timedelta
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError
-from telegram_service import tell, inspect_channel, post_alive, keyboard
+from telegram_service import tell_text, inspect_channel, post_alive, keyboard
 from database import DomainError
 
 log=logging.getLogger(__name__)
@@ -12,11 +12,11 @@ class Worker:
         self.bot=bot
         self.mode=mode
 
-    async def report(self,c,job,message,kind='problems'):
+    async def report(self,c,job,key,kind='problems',**values):
         rows=await c.fetch('''SELECT DISTINCT owner_id FROM channels WHERE id IN
           (SELECT channel_a_id FROM vp_deals WHERE id=$1 UNION SELECT channel_b_id FROM vp_deals WHERE id=$1)''',job['deal_id'])
         for row in rows:
-            await tell(self.bot,self.db,row['owner_id'],kind,f"ВП #{job['deal_id']}: {message}")
+            await tell_text(self.bot,self.db,row['owner_id'],kind,key,id=job['deal_id'],**values)
 
     async def settle(self,c,did):
         done=await c.fetchval('''UPDATE vp_deals SET status=CASE WHEN EXISTS(
@@ -27,7 +27,7 @@ class Worker:
         if done=='completed':
             names=await c.fetchrow('''SELECT a.title AS a,b.title AS b FROM vp_deals d JOIN channels a ON a.id=d.channel_a_id
                 JOIN channels b ON b.id=d.channel_b_id WHERE d.id=$1''',did)
-            await self.report(c,{'deal_id':did},f"«{names['a']}» ↔ «{names['b']}» завершён, оба поста отстояли срок и сняты.",'posts')
+            await self.report(c,{'deal_id':did},'b_post.done','posts',sender=names['a'],receiver=names['b'])
 
     async def tick(self):
         async with self.db.pool.acquire() as c:
@@ -41,7 +41,7 @@ class Worker:
                 for job in stale:
                     await self.cancel_waiting(c,job['deal_id'])
                     await self.settle(c,job['deal_id'])
-                    await self.report(c,job,'не удалось подтвердить публикацию после сбоя. Проверьте канал вручную.')
+                    await self.report(c,job,'b_post.unsure')
                 for _ in range(50):
                     job=await c.fetchrow("""SELECT q.*, ch.tg_channel_id,ch.owner_id,ch.title,ch.username,
                        ch.post_interval_minutes FROM post_queue q JOIN channels ch ON ch.id=q.target_channel_id
@@ -88,13 +88,13 @@ class Worker:
             await c.execute("UPDATE post_queue SET status='failed',error=$2 WHERE id=$1",job['id'],str(e)[:500])
             await self.cancel_waiting(c,job['deal_id'])
             await self.settle(c,job['deal_id'])
-            await self.report(c,job,f"ошибка публикации в «{job['title']}». Проверьте права бота и РТ-пост. При сетевой ошибке проверьте наличие поста вручную.")
+            await self.report(c,job,'b_post.failed',channel=job['title'])
             return
         await c.execute("""UPDATE post_queue SET status='published',published_at=now(),published_message_id=$2,
             scheduled_delete_at=now()+make_interval(hours=>duration_hours) WHERE id=$1""",job['id'],result.message_id)
         link=(f"https://t.me/{job['username']}/{result.message_id}" if job['username'] else
               f"https://t.me/c/{str(job['tg_channel_id']).removeprefix('-100')}/{result.message_id}")
-        await self.report(c,job,f"пост опубликован в «{job['title']}»: {link}",'posts')
+        await self.report(c,job,'b_post.published','posts',channel=job['title'],link=link)
 
     # ---------- is the partner's post still there? ----------
     async def watch(self):
@@ -131,14 +131,11 @@ class Worker:
         await self.settle(c,job['deal_id'])
         hours=max(0,(row['removed_early_at']-row['published_at']).total_seconds()/3600)
         lived=f"{hours:.0f} ч" if hours>=1 else 'меньше часа'
-        await tell(self.bot,self.db,job['owner_id'],'problems',
-            f"⚠️ Пост партнёра «{other['title']}» пропал из «{job['title']}» раньше срока: {lived} вместо {row['duration_hours']} ч. "
-            "Это снижает надёжность канала. Если это ошибка, напишите администратору бота.")
-        live=other['status']=='published'
-        await tell(self.bot,self.db,other['owner_id'],'problems',
-            f"⚠️ «{job['title']}» снял ваш пост раньше срока: {lived} вместо {row['duration_hours']} ч. Это отразится на его надёжности."
-            +(' Можете сразу снять их пост у себя, на вашу надёжность это не повлияет.' if live else ' Их пост у вас не выйдет.' if other['status']=='failed' else ''),
-            keyboard([('🗑 Снять их пост у меня',f"takedown:{other['id']}")]) if live else None)
+        spent=dict(lived=lived,hours=row['duration_hours'])
+        await tell_text(self.bot,self.db,job['owner_id'],'problems','b_early.yours',partner=other['title'],channel=job['title'],**spent)
+        key={'published':'b_early.theirs_live','failed':'b_early.theirs_unpublished'}.get(other['status'],'b_early.theirs')
+        await tell_text(self.bot,self.db,other['owner_id'],'problems',key,
+            keyboard([('🗑 Снять их пост у меня',f"takedown:{other['id']}")]) if other['status']=='published' else None,partner=job['title'],**spent)
 
     async def delete(self,c,job):
         try:
@@ -162,7 +159,7 @@ class Worker:
                     await c.execute("UPDATE post_queue SET status='deleted' WHERE id=$1",job['id'])
                     return await self.settle(c,job['deal_id'])
             await c.execute("UPDATE post_queue SET status='failed',error=$2 WHERE id=$1",job['id'],str(e)[:500])
-            await self.report(c,job,f"не удалось удалить пост в «{job['title']}» (возможно, удалён вручную или изменились права). Требуется проверка.")
+            await self.report(c,job,'b_post.not_deleted',channel=job['title'])
         else:
             await c.execute("UPDATE post_queue SET status='deleted' WHERE id=$1",job['id'])
         await self.settle(c,job['deal_id'])
@@ -173,7 +170,8 @@ class Worker:
                 chat,count=await inspect_channel(self.bot,ch['tg_channel_id'],ch['owner_id'])
             except (DomainError,TelegramBadRequest,TelegramForbiddenError) as e:
                 await self.db.pool.execute('UPDATE channels SET is_active=false WHERE id=$1',ch['id'])
-                await tell(self.bot,self.db,ch['owner_id'],'problems',f"«{ch['title']}» приостановлен. {e if isinstance(e,DomainError) else 'Проверьте права бота и настройки канала.'}")
+                await tell_text(self.bot,self.db,ch['owner_id'],'problems','b_post.paused',channel=ch['title'],
+                                reason=str(e) if isinstance(e,DomainError) else 'Проверьте права бота и настройки канала.')
             except TelegramAPIError:
                 log.warning('Could not refresh channel %s',ch['id'])
             else:

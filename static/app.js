@@ -799,23 +799,29 @@ async function adminScreen(my){
       btn('Забыть всё, включая ЧС','danger block',async()=>{if(await confirmAsk('Стереть ВСЮ историю связей, включая личные ЧС людей?'))act(()=>api('/admin/forget','POST',{bans:true}),'История и ЧС сброшены')})),
       h('small',{},'Уже принятые ВП в очереди публикаций не трогаются.')),
     h('div',{class:'cap'},'Визитки по владельцам'),owners.length?owners:h('p',{class:'muted'},'Пока ни одной визитки.')));
-  holder.before(btn('Тексты приложения','line block ai-open',()=>{S.view={name:'texts'};render()}));
+  holder.before(btn('Тексты приложения и бота','line block ai-open',()=>{S.view={name:'texts'};render()}));
   holder.before(btn('Нейронка: обучение и отклонённое','line block ai-open',()=>{S.view={name:'ai'};render()}));
 }
 
 /* wording of the app: only the words, never the look */
 async function textsScreen(my){
-  content.append(heading('Тексты приложения','Меняется только формулировка. Остальные увидят её при следующем открытии приложения.'));
+  content.append(heading('Тексты','Меняется только формулировка. В приложении её увидят при следующем открытии, в чате — со следующего сообщения.'));
   const holder=h('div',{},h('div',{class:'skeleton',style:'height:200px'}));content.append(holder);
   let data;try{data=await api('/admin/texts')}catch(err){holder.remove();return showError(err.message)}
   if(my!==S.epoch)return;
-  const {groups,defaults,changed}=data,open=new Set();
-  const find=input('text','',{placeholder:'Найти: введите слова, которые видите на экране','aria-label':'Поиск по текстам'}),list=h('div',{class:'stack'});
+  const {groups,bot_groups,defaults,changed,entities}=data,open=new Set();
+  let where=S.textsWhere||'app';
+  const find=input('text','',{placeholder:'Найти: введите слова из текста','aria-label':'Поиск по текстам'}),list=h('div',{class:'stack'});
+  const inChat=key=>key.split('.')[0] in bot_groups;
+  const compose=key=>run(async()=>{
+    await api('/admin/texts/compose','POST',{key});
+    toast('Бот ждёт новый текст в чате');setTimeout(()=>tg?.close?.(),900)});
   const line=key=>{
     const box=h('div',{class:'text-item'});
-    const view=()=>box.replaceChildren(h('button',{type:'button',class:'text-open',onclick:edit},h('span',{},changed[key]??defaults[key]),changed[key]!=null?h('i',{class:'badge'},'изменён'):null)); // h() drops nulls, replaceChildren() does not
+    const view=()=>box.replaceChildren(h('button',{type:'button',class:'text-open',onclick:edit},h('span',{},entities[key]?richText(changed[key],entities[key]):changed[key]??defaults[key]),changed[key]!=null?h('i',{class:'badge'},'изменён'):null)); // h() drops nulls, replaceChildren() does not
     const save=value=>run(async()=>{
-      const res=await api('/admin/texts','PUT',{key,value});TEXTS[key]=res.value;
+      const res=await api('/admin/texts','PUT',{key,value});if(!inChat(key))TEXTS[key]=res.value;
+      if(res.entities.length)entities[key]=res.entities;else delete entities[key];
       if(res.changed)changed[key]=res.value;else delete changed[key];
       document.querySelectorAll('[data-tx]').forEach(n=>n.textContent=tx(n.dataset.tx));
       view();toast(res.changed?'Текст сохранён':'Вернули исходный текст')});
@@ -823,15 +829,19 @@ async function textsScreen(my){
       const area=h('textarea',{rows:Math.min(8,1+Math.ceil(defaults[key].length/32)),maxlength:1000,'aria-label':'Текст'});area.value=changed[key]??defaults[key];
       const slots=[...new Set(defaults[key].match(/\{\w+\}/g)||[])];
       box.replaceChildren(...[area,slots.length?h('small',{class:'muted'},'Оставьте как есть, сюда подставятся данные: '+slots.join(', ')):null,
+        entities[key]?h('small',{class:'muted'},'Премиум-эмодзи и оформление сохранятся там, где вы не меняли слова.'):null,
         changed[key]!=null?h('small',{class:'muted'},'Было: '+defaults[key]):null,
+        inChat(key)?btn('Изменить в чате: премиум-эмодзи, жирный, ссылки','line sm',()=>compose(key)):null,
         h('div',{class:'row'},btn('Отмена','line sm',view),changed[key]!=null?btn('Вернуть','line sm',()=>save(null)):null,btn('Сохранить','lime sm',()=>save(area.value)))].filter(Boolean));
       area.focus();
     };
     view();return box;
   };
+  const tabs=h('div',{});
   const paint=()=>{
+    tabs.replaceChildren(seg([['app','Приложение'],['bot','Сообщения бота']],where,id=>{where=S.textsWhere=id;paint()}));
     const q=find.value.trim().toLowerCase();
-    const parts=Object.entries(groups).map(([id,name])=>{
+    const parts=Object.entries(where==='app'?groups:bot_groups).map(([id,name])=>{
       const keys=Object.keys(defaults).filter(k=>k.startsWith(id+'.')&&(!q||(changed[k]??defaults[k]).toLowerCase().includes(q)));
       if(!keys.length)return null;
       const d=h('details',{class:'text-group'},h('summary',{},`${name} · ${keys.length}`),keys.map(line));
@@ -840,7 +850,7 @@ async function textsScreen(my){
     list.replaceChildren(...(parts.length?parts:[h('p',{class:'muted'},'Такого текста нет. Попробуйте одно слово.')]));
   };
   find.oninput=paint;paint();
-  holder.replaceChildren(h('div',{class:'stack'},find,list,btn('Назад в админ-панель','line block',()=>{S.view={name:'admin'};render()})));
+  holder.replaceChildren(h('div',{class:'stack'},tabs,find,list,btn('Назад в админ-панель','line block',()=>{S.view={name:'admin'};render()})));
 }
 
 const aiChat=[];   // the conversation lives while the app is open; lasting knowledge goes into the memo
