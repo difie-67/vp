@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import hmac
-from aiohttp import web
+from aiohttp import web,ClientSession,ClientTimeout,ClientError
 from aiogram import Bot,Dispatcher
 from aiogram.types import Update,BotCommand
 from aiogram.fsm.storage.memory import MemoryStorage,SimpleEventIsolation
@@ -24,6 +24,17 @@ async def health(r):
         return web.json_response({'status':'ok'})
     except Exception:
         return web.json_response({'status':'unavailable'},status=503)
+
+async def keep_awake(url):
+    # Free Render stops a service after 15 minutes without inbound requests. A call to our own public address
+    # goes out and comes back through Render's proxy, so it counts; localhost would not.
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=30)) as http:
+            async with http.get(url+'/health') as r:
+                if r.status!=200: log.warning('Keep-awake ping: HTTP %s',r.status)
+                return r.status
+    except (ClientError,asyncio.TimeoutError) as e:
+        log.warning('Keep-awake ping failed: %s',type(e).__name__)
 
 async def webhook(r):
     config=r.app['config']
@@ -59,6 +70,8 @@ async def startup(app):
     scheduler.add_job(worker.refresh,'interval',minutes=10,max_instances=1,coalesce=True)
     app['autopilot']=Autopilot(db,bot,config.public_url+'/?tab=deals',config.admin_ids,app['moderator'])
     scheduler.add_job(app['autopilot'].tick,'interval',seconds=90,max_instances=1,coalesce=True)
+    if config.keep_awake:   # every 5 minutes: two pings may fail in a row and the service still stays up
+        scheduler.add_job(keep_awake,'interval',args=[config.public_url],minutes=5,max_instances=1,coalesce=True,misfire_grace_time=60)
     scheduler.start()
     app['scheduler']=scheduler
     app['startup_tick']=asyncio.create_task(worker.tick())

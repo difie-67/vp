@@ -106,4 +106,91 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.ai.filter(me,rows))[0],[])            # it passed the casino control
         self.assertIn('lazy',self.model.penalized)
 
+    async def crowd(self,n,owner=100):
+        return [await self.add(owner+i,f'N{owner+i}',f'пост {owner+i}',[f'ставки {i}']) for i in range(n)]
+
+    async def test_asks_one_request_and_tops_up_when_low(self):
+        a=await self.add(1,'A','мой пост',['ставки']);await self.crowd(40)
+        me=await self.db.owned(1,a);rows=await self.db.candidates(1,a)
+        self.assertEqual(len(rows),40)
+        first=await self.ai.select(me,rows)
+        self.assertEqual((first['ready'],first['checking'],first['more']),([],15,True))   # 15 pairs = 30 checks = one request
+        await self.ai.task
+        got=await self.ai.select(me,rows)
+        self.assertEqual((len(got['ready']),got['checking'],got['more'],len(self.model.calls)),(15,0,True,1))
+        low=[r for r in rows if r['id'] not in {x['id'] for x in got['ready'][:10]}]       # ten cards swiped
+        self.assertEqual((await self.ai.select(me,low))['checking'],15)
+        await self.ai.task;self.assertEqual(len(self.model.calls),2)
+
+    async def test_equal_dni_share_a_check(self):
+        a=await self.add(1,'A','мой пост',['ставки'])
+        for i in range(40): await self.add(100+i,f'N{i}',f'пост {i}',['ставки'])
+        self.assertEqual((await self.ai.select(await self.db.owned(1,a),await self.db.candidates(1,a)))['checking'],29)
+        await self.ai.task;self.assertEqual(len(self.model.calls),1)
+
+    async def test_rejected_neighbours_do_not_hide_the_rest(self):
+        a=await self.add(1,'A','мой пост',['ставки'])
+        for i in range(35): await self.add(200+i,f'R{i}',f'slot {i}')
+        good=await self.add(300,'G','арты')
+        await self.db.pool.execute('UPDATE channels SET subs_count=200 WHERE id=$1',good)   # the farthest by audience
+        me=await self.db.owned(1,a);rows=await self.db.candidates(1,a)
+        for _ in range(3):
+            ready,_=await self.ai.filter(me,rows)
+            if ready: break
+            await self.ai.task
+        self.assertEqual([x['id'] for x in (await self.ai.filter(me,rows))[0]],[good])
+        self.assertEqual(len(self.model.calls),2)
+
+    async def test_people_go_before_the_autopilot(self):
+        a=await self.add(1,'A','первый',['ставки']);b=await self.add(2,'B','второй',['ставки']);await self.crowd(20)
+        self.ai.kick=lambda urgent=True:None
+        await self.ai.select(await self.db.owned(1,a),await self.db.candidates(1,a),urgent=False)
+        await self.ai.select(await self.db.owned(2,b),await self.db.candidates(2,b))
+        del self.ai.kick
+        self.ai.kick();await self.ai.task
+        asked=[json.loads(c[-1]['content'].split('\n\n',1)[1])['posts'].values() for c in self.model.calls]
+        self.assertTrue(any('второй' in p for p in asked[0]));self.assertGreaterEqual(len(asked),2)
+
+    async def test_autopilot_stops_when_it_has_enough(self):
+        a=await self.add(1,'A','x',['ставки']);await self.crowd(20)
+        me=await self.db.owned(1,a);rows=await self.db.candidates(1,a)
+        await self.ai.filter(me,rows,enough=3,urgent=False);await self.ai.task
+        self.assertEqual((await self.ai.filter(me,rows,enough=3,urgent=False))[1],0)
+        self.assertEqual(len(self.model.calls),1)
+
+    async def test_progress_and_waiting(self):
+        import asyncio
+        a=await self.add(1,'A','x',['ставки']);await self.add(2,'B','y',['ставки']);await self.add(3,'C','z')
+        gate=asyncio.Event();answer=self.model.chat
+        async def slow(messages,max_tokens=0): await gate.wait();return await answer(messages)
+        self.model.chat=slow
+        me=await self.db.owned(1,a);rows=await self.db.candidates(1,a)
+        self.assertEqual((await self.ai.select(me,rows))['stage'],'queue')
+        await self.ai.changed(0,5)                                         # wakes up when the request starts
+        now=await self.ai.select(me,rows)
+        self.assertEqual((now['stage'],now['steps']),('asking',[{'channel':'B','theirs':True,'mine':True},{'channel':'C','theirs':True,'mine':False}]))
+        waiter=asyncio.create_task(self.ai.changed(self.ai.version,5));await asyncio.sleep(0);gate.set()
+        await waiter
+        await self.ai.task;self.assertEqual(len((await self.ai.select(me,rows))['ready']),2)
+
+    async def test_rest_after_failures(self):
+        a=await self.add(1,'A','x',['ставки']);await self.add(2,'B','y')
+        self.model.fail=AIError('down')
+        me=await self.db.owned(1,a);rows=await self.db.candidates(1,a)
+        await self.ai.filter(me,rows);await self.ai.task
+        self.assertEqual(len(self.model.calls),4)
+        found=await self.ai.select(me,rows);await self.ai.task
+        self.assertEqual((found['stage'],len(self.model.calls)),('retry',4))   # no new attempts right away
+        self.model.fail=None;self.ai.failed_at-=61
+        await self.ai.filter(me,rows,urgent=False);await self.ai.task
+        self.assertEqual(len(self.model.calls),4)                              # the autopilot rests longer
+        await self.ai.filter(me,rows);await self.ai.task
+        self.assertEqual(len((await self.ai.filter(me,rows))[0]),1)
+
+    async def test_models_remembered_after_restart(self):
+        await self.db.add_ai_log('good:free',7.5,True,'','','');await self.db.add_ai_log('bad:free',3,True,'','','')
+        await self.db.add_ai_log('bad:free',9,False,'','','')
+        self.ai.client=OpenRouter('k');await self.ai.warm()
+        self.assertEqual(self.ai.client.speed,{'good:free':7.5});self.assertEqual(list(self.ai.client.cooldown),['bad:free'])
+
 if __name__=='__main__': unittest.main()

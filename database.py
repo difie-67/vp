@@ -98,16 +98,17 @@ class Database:
                 vp_duration_hours=$5,post_interval_minutes=$6,is_active=$7 WHERE id=$1''',
                 cid,tags,dni,min_subs,duration,interval,active)
 
-    async def eligible(self,c,a,b, ignore_swipe=False, admin=False):
+    async def eligible(self,c,a,b, ignore_swipe=False, admin=False, past=None):
+        """`past` = (swipes, deals) of this pair when the caller has already read them."""
         if not compatible(a,b,admin):
             return False
-        swipes=await c.fetch("""SELECT * FROM swipes WHERE
+        swipes=past[0] if past else await c.fetch("""SELECT * FROM swipes WHERE
             (from_channel_id=$1 AND to_channel_id=$2) OR
             (from_channel_id=$2 AND to_channel_id=$1)""",a['id'],b['id'])
         if any(s['action']=='ban' for s in swipes):
             return False
         previous=next((s for s in swipes if s['from_channel_id']==a['id']),None)
-        deals=await c.fetch("""SELECT *, completed_at > now()-interval '7 days' AND NOT forgotten AS cooling
+        deals=past[1] if past else await c.fetch("""SELECT *, completed_at > now()-interval '7 days' AND NOT forgotten AS cooling
           FROM vp_deals WHERE
           (channel_a_id=$1 AND channel_b_id=$2) OR (channel_a_id=$2 AND channel_b_id=$1)
           """,a['id'],b['id'])
@@ -125,7 +126,7 @@ class Database:
                 for d in deals)
         return True
 
-    async def candidates(self,user,cid,admin=False):
+    async def candidates(self,user,cid,admin=False,limit=100):
         async with self.pool.acquire() as c:
             a=await self.owned(user,cid,c)
             rows=await c.fetch('''SELECT * FROM channels WHERE is_active AND deleted_at IS NULL AND id<>$4 AND ($5 OR owner_id<>$1)
@@ -135,11 +136,17 @@ class Database:
                 score=rated.get(b['id'],{}).get('score')
                 return score is not None and score<UNRELIABLE,abs(b['subs_count']-a['subs_count']),b['id']
             rows=sorted(rows,key=order)
+            past={}                                    # the whole history of this channel in two queries
+            for s in await c.fetch('SELECT * FROM swipes WHERE from_channel_id=$1 OR to_channel_id=$1',cid):
+                past.setdefault(s['to_channel_id'] if s['from_channel_id']==cid else s['from_channel_id'],([],[]))[0].append(s)
+            for d in await c.fetch("""SELECT *, completed_at > now()-interval '7 days' AND NOT forgotten AS cooling
+                  FROM vp_deals WHERE channel_a_id=$1 OR channel_b_id=$1""",cid):
+                past.setdefault(d['channel_b_id'] if d['channel_a_id']==cid else d['channel_a_id'],([],[]))[1].append(d)
             result=[]
             for b in rows:
-                if await self.eligible(c,a,b,admin=admin):
+                if await self.eligible(c,a,b,admin=admin,past=past.get(b['id'],([],[]))):
                     result.append(b)
-                    if len(result)==30: break
+                    if len(result)==limit: break
             return result
 
     async def history(self,user,cid,admin=False):
@@ -483,6 +490,11 @@ class Database:
 
     async def ai_log(self):
         return await self.pool.fetch('SELECT * FROM ai_log ORDER BY id DESC LIMIT 30')
+
+    async def ai_models(self):
+        """The latest result of every model in the last three days."""
+        return await self.pool.fetch('''SELECT DISTINCT ON (model) model,ok,seconds,created_at FROM ai_log
+            WHERE model IS NOT NULL AND created_at>now()-interval '3 days' ORDER BY model,created_at DESC''')
 
     async def ai_notes(self):
         return await self.pool.fetch('SELECT id,text FROM ai_notes ORDER BY id')
