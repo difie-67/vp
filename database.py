@@ -192,7 +192,7 @@ class Database:
         return await self.pool.fetch('''SELECT d.*, a.title AS a_title,b.title AS b_title,
             a.owner_id AS a_owner,b.owner_id AS b_owner,a.subs_count AS a_subs,b.subs_count AS b_subs,
             a.tags AS a_tags,a.dni_words AS a_dni,a.vp_duration_hours AS a_duration,
-            b.vp_duration_hours AS b_duration,a.username AS a_username,a.tg_channel_id AS a_tg,
+            b.vp_duration_hours AS b_duration,a.username AS a_username,b.username AS b_username,a.tg_channel_id AS a_tg,
             a.promo_post_message_id AS a_promo_mid,b.accept_mode AS b_accept_mode,
             (d.status='pending' AND a.owner_id=$1) OR (d.status='approved' AND NOT EXISTS(SELECT 1 FROM post_queue q
               WHERE q.deal_id=d.id AND q.status<>'waiting_publish')) AS cancellable
@@ -338,7 +338,7 @@ class Database:
 
     async def open_partners(self,cid):
         """Who loses a request or a planned publication if this channel disappears right now."""
-        return await self.pool.fetch('''SELECT DISTINCT p.owner_id,p.title FROM vp_deals d
+        return await self.pool.fetch('''SELECT DISTINCT p.owner_id,p.title,p.username FROM vp_deals d
             JOIN channels me ON me.id=$1
             JOIN channels p ON p.id=CASE WHEN d.channel_a_id=$1 THEN d.channel_b_id ELSE d.channel_a_id END
             WHERE (d.channel_a_id=$1 OR d.channel_b_id=$1) AND p.owner_id<>me.owner_id AND p.deleted_at IS NULL
@@ -468,7 +468,7 @@ class Database:
 
     async def edit_audience(self,cid):
         """Open deals of a channel whose RT post just changed: who should hear about it."""
-        return await self.pool.fetch('''SELECT d.id AS deal_id,d.status,p.id AS partner_id,p.title AS partner_title,p.owner_id,
+        return await self.pool.fetch('''SELECT d.id AS deal_id,d.status,p.id AS partner_id,p.title AS partner_title,p.username AS partner_username,p.owner_id,
               d.channel_b_id=p.id AS acceptor,
               NOT EXISTS(SELECT 1 FROM post_queue q WHERE q.deal_id=d.id AND q.status IN ('publishing','published')) AS cancellable
             FROM vp_deals d JOIN channels p ON p.id=CASE WHEN d.channel_a_id=$1 THEN d.channel_b_id ELSE d.channel_a_id END
@@ -524,6 +524,13 @@ class Database:
 
     async def ai_log(self):
         return await self.pool.fetch('SELECT * FROM ai_log ORDER BY id DESC LIMIT 30')
+
+    async def ai_recent(self):
+        """Survives a restart, unlike what the process remembers. -> (latest attempts, latest success, attempts today)"""
+        rows=await self.pool.fetch('SELECT ok,note,model,seconds,created_at FROM ai_log ORDER BY id DESC LIMIT 4')
+        good=await self.pool.fetchrow('SELECT model,seconds,created_at FROM ai_log WHERE ok ORDER BY id DESC LIMIT 1')
+        today=await self.pool.fetchval("SELECT count(*) FROM ai_log WHERE created_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'")
+        return rows,good,today
 
     async def ai_models(self):
         """The latest result of every model in the last three days."""

@@ -4,7 +4,7 @@ import logging
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from database import DomainError
-from telegram_service import send_request,tell_text,send_release
+from telegram_service import send_request,tell_text,send_release,chan,chan_list
 
 log=logging.getLogger(__name__)
 DAYS=('пн','вт','ср','чт','пт','сб','вс')
@@ -33,7 +33,7 @@ class Autopilot:
 
     async def tick(self,channel_id=None):
         async with self.lock:
-            rows=await self.db.pool.fetch('''SELECT a.*,c.owner_id,c.title,c.is_active FROM autopilot a
+            rows=await self.db.pool.fetch('''SELECT a.*,c.owner_id,c.title,c.username,c.is_active FROM autopilot a
                 JOIN channels c ON c.id=a.channel_id WHERE a.enabled AND ($1::bigint IS NULL OR a.channel_id=$1)''',channel_id)
             if channel_id is None:       # accepted after the autopilot was switched off: nobody else would publish them
                 for r in await self.db.pool.fetch('''SELECT DISTINCT d.channel_a_id AS id,now() AS now FROM vp_deals d LEFT JOIN autopilot p
@@ -58,10 +58,9 @@ class Autopilot:
             return
         silent=await db.pool.fetch('''UPDATE vp_deals d SET status='cancelled',decided_at=now() FROM channels b WHERE d.auto
             AND d.channel_a_id=$1 AND d.status='pending' AND d.created_at<now()-$2::interval AND b.id=d.channel_b_id
-            RETURNING b.title''',cid,PENDING_TTL)
+            RETURNING b.title,b.username''',cid,PENDING_TTL)
         if silent:
-            names=', '.join(f"«{x['title']}»" for x in silent[:10])+(' и другие' if len(silent)>10 else '')
-            await tell_text(self.bot,db,ap['owner_id'],'decisions','b_pilot.silent',channel=ap['title'],names=names)
+            await tell_text(self.bot,db,ap['owner_id'],'decisions','b_pilot.silent',channel=chan(ap),names=chan_list(silent))
         need=ap['quota']-len(await db.auto_deals(cid))
         if need<=0:
             return
@@ -87,4 +86,4 @@ class Autopilot:
             await send_release(self.bot,self.db,d,a,b,times)
         n,q=len(released),ap['quota']
         key='b_pilot.none' if not n else 'b_pilot.part' if n<q else 'b_pilot.full'
-        await tell_text(self.bot,self.db,ap['owner_id'],'autopilot',key,channel=ap['title'],quota=q,n=n,gap=ap['gap_minutes'])
+        await tell_text(self.bot,self.db,ap['owner_id'],'autopilot',key,channel=chan(ap),quota=q,n=n,gap=ap['gap_minutes'])

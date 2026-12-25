@@ -1,23 +1,25 @@
+import asyncio
 import time
-from aiogram import Router,F,Bot
-from aiogram.filters import Command,CommandStart
+from aiogram import Router,F,Bot,Dispatcher
+from aiogram.filters import Command,CommandStart,StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State,StatesGroup
-from aiogram.types import Message,CallbackQuery,MessageOriginChannel,ReplyKeyboardMarkup,KeyboardButton,WebAppInfo,LinkPreviewOptions
+from aiogram.types import Message,CallbackQuery,ChatMemberUpdated,MessageOriginChannel,ReplyKeyboardMarkup,KeyboardButton,LinkPreviewOptions
 from aiogram.exceptions import TelegramAPIError
 from database import Database,DomainError,NOTIFY
 from matching import parse_words
 from schedule import when_text
-from telegram_service import notify,notify_post_edited,drop_channel,ban_user,cancel_and_tell,card,keyboard,inspect_channel,send_request,send_decision,extract_promo,link_button,app_button,post_url
+from telegram_service import notify,notify_post_edited,drop_channel,ban_user,cancel_and_tell,card,keyboard,inspect_channel,send_request,send_decision,extract_promo,fetch_promo,parse_post_link,POST_LINK,link_button,app_button,post_url,chan,ADD_CHANNEL,pick_channel_button,add_bot_link
 from config import Config
 from middleware import Guard
-from texts import BOT,Rich,TextEdit,check,fill,from_message,render,say,send
+from texts import BOT,Rich,TextEdit,check,fill,linked,from_message,render,say,send
 
 router=Router()
 router.message.filter(F.chat.type=='private')
 router.callback_query.filter(F.message.chat.type=='private')
 router.message.outer_middleware(Guard())
 router.callback_query.outer_middleware(Guard())
+router.my_chat_member.outer_middleware(Guard())
 
 async def ack(q,text=None,**kw):
     """Telegram forgets a press after some seconds. The action is already saved by then, so the partner's
@@ -31,21 +33,19 @@ async def set_keys(q,reply_markup):
 
 class Registration(StatesGroup):
     channel=State()
-    dni=State()
-    minimum=State()
-    duration=State()
     promo=State()
+    dni=State()
 
-def menu(config):
+def menu():
+    # the Mini App has its own permanent button left of the input field (main.py sets it)
     return ReplyKeyboardMarkup(keyboard=[
-      [KeyboardButton(text='Открыть ВП',web_app=WebAppInfo(url=config.public_url))],
-      [KeyboardButton(text='Добавить канал'),KeyboardButton(text='🔍 Искать ВП')],
+      [pick_channel_button(),KeyboardButton(text='🔍 Искать ВП')],
       [KeyboardButton(text='Мои каналы'),KeyboardButton(text='Заявки')]],resize_keyboard=True)
 
 @router.message(CommandStart())
-async def start(m:Message,state:FSMContext,db:Database,config:Config):
+async def start(m:Message,state:FSMContext,db:Database):
     await state.clear()
-    await say(m,db,'b_start.hello',menu(config))
+    await say(m,db,'b_start.back' if await db.channels(m.from_user.id) else 'b_start.hello',menu())
 
 async def admin_on(db,config,user):
     return user in config.admin_ids and await db.admin_mode(user)
@@ -60,11 +60,11 @@ async def admin(m:Message,db:Database,config:Config):
                    if enabled else 'Админ-режим выключен: каналы одного владельца снова не матчатся.')
 
 @router.message(Command('cancel'))
-async def cancel(m:Message,state:FSMContext,db:Database,config:Config):
+async def cancel(m:Message,state:FSMContext,db:Database):
     await state.clear()
-    await say(m,db,'b_start.cancelled',menu(config))
+    await say(m,db,'b_start.cancelled',menu())
 
-MENU={'Добавить канал','🔍 Искать ВП','Мои каналы','Заявки'}
+MENU={ADD_CHANNEL,'Добавить канал','🔍 Искать ВП','Мои каналы','Заявки'}
 
 @router.message(TextEdit.wait,~F.text.in_(MENU),~F.text.startswith('/'))
 async def new_text(m:Message,state:FSMContext,db:Database,config:Config):
@@ -86,85 +86,162 @@ async def new_text(m:Message,state:FSMContext,db:Database,config:Config):
     if emoji(m.entities)>emoji(shown.entities):
         await m.answer('Telegram заменил премиум-эмодзи обычными. Боту их можно отправлять, только если Telegram Premium есть у владельца бота (того, кто создал его в BotFather). Как только Premium появится, эмодзи заработают сами.')
 
+async def leave(state):
+    """A menu key ends the registration, but not an admin's unfinished edit of a text."""
+    if (await state.get_state() or '').startswith('Registration'): await state.clear()
+
+# ---------- connecting a channel: choose it from Telegram's own list -> show the RT post -> say what you do not advertise ----------
+RECENT={}   # (person, channel) -> when it was picked: choosing from the list and "bot became an admin" come together
+
+def bot_link(bot_name):
+    return keyboard([link_button('➕ Выбрать канал',add_bot_link(bot_name))])
+
+async def explain(m,db,bot,key,**values):
+    """Something is missing in the channel: say what, with the button that fixes it."""
+    await say(m,db,key,bot_link((await bot.me()).username),**values)
+
+async def pick_channel(bot,db,state,user,chat_id,quiet=False):
+    """The channel is known, ask for its RT post. quiet = nobody asked us in the chat, so do not complain."""
+    key=(user,chat_id)
+    if quiet: await asyncio.sleep(3)     # chosen from the list? then that message is on its way and answers better
+    now=time.time()
+    for k in [k for k,t in RECENT.items() if now-t>15]: del RECENT[k]
+    if key in RECENT: return
+    RECENT[key]=now
+    tell=lambda key,markup=None,**v:tell_plain(bot,db,user,key,markup,**v)
+    try:
+        for wait in (1,2,None):          # the rights may arrive a moment after the choice
+            try: chat,count=await inspect_channel(bot,chat_id,user);break
+            except (TelegramAPIError,DomainError):
+                if wait is None: raise
+                await asyncio.sleep(wait)
+        old=await db.pool.fetchrow('SELECT * FROM channels WHERE tg_channel_id=$1 AND deleted_at IS NULL',chat.id)
+        if old and old['owner_id']!=user: raise DomainError('Канал уже зарегистрирован другим администратором.')
+    except (TelegramAPIError,DomainError) as e:
+        RECENT.pop(key,None)
+        if quiet: return
+        link=bot_link((await bot.me()).username)
+        return await (notify(bot,user,str(e),link) if isinstance(e,DomainError) else tell('b_reg.failed',link))
+    if old and quiet: RECENT.pop(key,None);return             # an old channel got its rights back
+    await state.set_state(Registration.promo)
+    await state.set_data({'chat_id':chat.id,'title':chat.title,'username':chat.username,'known':old and old['id']})
+    await tell('b_reg.known' if old else 'b_reg.promo',channel=chan({'title':chat.title,'username':chat.username}),subs=count)
+
+async def tell_plain(bot,db,user,key,markup=None,**values):
+    await notify(bot,user,await render(db,key,**values),markup)
+
 @router.message(Command('add'))
-@router.message(F.text=='Добавить канал')
+@router.message(F.text.in_({ADD_CHANNEL,'Добавить канал'}))
 async def add(m:Message,state:FSMContext,db:Database):
     await state.clear()
     await state.set_state(Registration.channel)
-    await say(m,db,'b_reg.add')
+    await say(m,db,'b_reg.add',menu())
 
-@router.message(Registration.channel)
-async def channel(m:Message,state:FSMContext,bot:Bot,db:Database):
-    origin=m.forward_origin
-    if not isinstance(origin,MessageOriginChannel):
-        return await say(m,db,'b_reg.not_forward')
+@router.message(F.chat_shared)
+async def channel_shared(m:Message,state:FSMContext,bot:Bot,db:Database):
+    await pick_channel(bot,db,state,m.from_user.id,m.chat_shared.chat_id)
+
+@router.my_chat_member(F.chat.type=='channel')
+async def bot_promoted(q:ChatMemberUpdated,bot:Bot,db:Database,dispatcher:Dispatcher):
+    """Somebody made the bot an administrator by hand or through a link: go on in their private chat."""
+    can=lambda x:x.status=='administrator' and x.can_post_messages and x.can_delete_messages
+    if can(q.new_chat_member) and not can(q.old_chat_member):
+        user=q.from_user.id
+        await pick_channel(bot,db,dispatcher.fsm.get_context(bot=bot,chat_id=user,user_id=user),user,q.chat.id,quiet=True)
+
+NOT_MENU=(~F.text.in_(MENU),~F.text.startswith('/'))      # the menu keeps working in the middle of the dialogue
+
+def post_link_in(m):
+    text=(m.text or '').strip()
+    return text if POST_LINK.match(text) else None
+
+@router.message(StateFilter(Registration.channel,Registration.promo),*NOT_MENU)
+@router.message(StateFilter(None),F.forward_origin.type=='channel')      # a post forwarded out of the blue is a start too
+async def promo(m:Message,state:FSMContext,bot:Bot,db:Database):
+    user,origin,link=m.from_user.id,m.forward_origin,post_link_in(m)
+    chosen=(await state.get_data()).get('chat_id')
+    if not isinstance(origin,MessageOriginChannel) and not link:
+        return await say(m,db,'b_reg.promo_bad' if chosen else 'b_reg.not_forward',None if chosen else menu())
     try:
-        chat,count=await inspect_channel(bot,origin.chat.id,m.from_user.id)
-        existing=await db.pool.fetchrow('SELECT owner_id FROM channels WHERE tg_channel_id=$1 AND deleted_at IS NULL',chat.id)
-        if existing and existing['owner_id']!=m.from_user.id:
-            raise DomainError('Канал уже зарегистрирован другим администратором.')
-    except (TelegramAPIError,DomainError) as e:
-        return await (m.answer(str(e)) if isinstance(e,DomainError) else say(m,db,'b_reg.failed'))
-    await state.update_data(chat_id=chat.id)
+        if link:
+            ref,mid=parse_post_link(link)
+            preview=None
+        else:
+            ref,mid=origin.chat.id,origin.message_id
+            preview=extract_promo(m)
+        chat,count=await inspect_channel(bot,ref,user)
+        old=await db.pool.fetchrow('SELECT * FROM channels WHERE tg_channel_id=$1 AND deleted_at IS NULL',chat.id)
+        if old and old['owner_id']!=user: raise DomainError('Канал уже зарегистрирован другим администратором.')
+        if link: preview=await fetch_promo(bot,user,chat.id,mid)
+    except DomainError as e:
+        if chosen and origin and origin.chat.id!=chosen: return await say(m,db,'b_reg.other')
+        return await m.answer(str(e),reply_markup=bot_link((await bot.me()).username) if 'права' in str(e) else None)
+    except TelegramAPIError:
+        if chosen and not link and origin.chat.id!=chosen: return await say(m,db,'b_reg.other')
+        return await explain(m,db,bot,'b_reg.failed')
+    if old:             # already here: only the post is replaced, the conditions stay
+        await state.clear()
+        return await say(m,db,'b_reg.replace',keyboard([('✅ Заменить РТ-пост',f"repromo:{old['id']}:{mid}")]),channel=chan(old))
     await state.set_state(Registration.dni)
-    await say(m,db,'b_reg.dni',channel=chat.title,subs=count)
+    await state.set_data({'chat_id':chat.id,'mid':mid,'promo':preview})
+    await say(m,db,'b_reg.dni',keyboard([('Рекламируем всё','dni:none')]),channel=chan({'title':chat.title,'username':chat.username}),subs=count)
 
-@router.message(Registration.dni)
-async def dni(m:Message,state:FSMContext,db:Database):
+@router.callback_query(F.data.regexp(r'^repromo:\d+:\d+$'))
+async def replace_promo(q:CallbackQuery,bot:Bot,db:Database):
+    _,cid,mid=q.data.split(':')
+    try:
+        ch=await db.owned(q.from_user.id,int(cid))
+        await db.set_promo(q.from_user.id,ch['id'],int(mid),await fetch_promo(bot,q.from_user.id,ch['tg_channel_id'],int(mid)))
+    except DomainError as e: return await ack(q,str(e),show_alert=True)
+    except TelegramAPIError: return await ack(q,'Не удалось прочитать пост. Проверьте права бота.',show_alert=True)
+    await ack(q,'РТ-пост заменён')
+    await set_keys(q,reply_markup=None)
+    fresh=await db.owned(q.from_user.id,ch['id'])
+    if fresh['promo_changed_at']!=ch['promo_changed_at']: await notify_post_edited(bot,db,fresh)
+
+@router.message(Registration.dni,*NOT_MENU)
+async def dni(m:Message,state:FSMContext,bot:Bot,db:Database,config:Config):
     if not m.text: return await say(m,db,'b_reg.dni_empty')
-    words=[] if m.text.strip().casefold()=='нет' else parse_words(m.text)
+    words=[] if m.text.strip(' .!').casefold()=='нет' else parse_words(m.text)
     if any(len(x)>80 for x in words): return await say(m,db,'b_reg.dni_long')
-    await state.update_data(dni=words)
-    await state.set_state(Registration.minimum)
-    await say(m,db,'b_reg.minimum')
+    await finish(m,m.from_user.id,state,bot,db,config,words)
 
-@router.message(Registration.minimum)
-async def minimum(m:Message,state:FSMContext,db:Database):
-    try:
-        n=int(m.text or '')
-        if not 0<=n<=100_000_000: raise ValueError
-    except ValueError:
-        return await say(m,db,'b_reg.minimum_bad')
-    await state.update_data(min_subs=n)
-    await state.set_state(Registration.duration)
-    await say(m,db,'b_reg.duration',
-       keyboard([('12 часов','duration:12'),('24 часа','duration:24')]))
-
-@router.callback_query(Registration.duration,F.data.in_({'duration:12','duration:24'}))
-async def duration(q:CallbackQuery,state:FSMContext,db:Database):
+@router.callback_query(Registration.dni,F.data=='dni:none')
+async def dni_none(q:CallbackQuery,state:FSMContext,bot:Bot,db:Database,config:Config):
     await ack(q)
-    await state.update_data(duration=int(q.data.split(':')[1]))
-    await state.set_state(Registration.promo)
-    await say(q.message,db,'b_reg.promo')
+    await set_keys(q,reply_markup=None)
+    await finish(q.message,q.from_user.id,state,bot,db,config,[])
 
-@router.message(Registration.duration)
-async def duration_text(m:Message,db:Database):
-    await say(m,db,'b_reg.duration_bad')
-
-@router.message(Registration.promo)
-async def promo(m:Message,state:FSMContext,bot:Bot,db:Database,config:Config):
+async def finish(m,user,state,bot,db,config,words):
+    """Everything else has a sensible start value and is changed in the settings of the card."""
     d=await state.get_data()
-    origin=m.forward_origin
-    if not isinstance(origin,MessageOriginChannel) or origin.chat.id!=d['chat_id'] or m.media_group_id:
-        return await say(m,db,'b_reg.promo_bad')
     try:
-        preview=extract_promo(m)
-        chat,count=await inspect_channel(bot,d['chat_id'],m.from_user.id)
-        await db.register(m.from_user.id,chat.id,chat.title,chat.username,count,[],d['dni'],
-                          d['min_subs'],d['duration'],origin.message_id,promo=preview)
+        chat,count=await inspect_channel(bot,d['chat_id'],user)
+        cid=await db.register(user,chat.id,chat.title,chat.username,count,[],words,0,24,d['mid'],promo=d['promo'])
     except (TelegramAPIError,DomainError) as e:
         return await (m.answer(str(e)) if isinstance(e,DomainError) else say(m,db,'b_reg.rights'))
     await state.clear()
-    await say(m,db,'b_reg.done',menu(config))
+    await say(m,db,'b_reg.done',keyboard([('🔍 Искать ВП',f'search:{cid}')],[app_button('⚙️ Изменить условия',f'{config.public_url}/?edit={cid}')]),
+              channel=chan({'title':chat.title,'username':chat.username}),dni=', '.join(words) or 'нет ограничений')
 
-@router.message(F.text.in_({'🔍 Искать ВП','Мои каналы'}))
-async def my_channels(m:Message,db:Database):
+@router.message(F.text=='🔍 Искать ВП')
+async def find(m:Message,state:FSMContext,db:Database,config:Config,moderator=None):
+    await leave(state)
     rows=await db.channels(m.from_user.id)
-    if not rows: return await say(m,db,'b_find.no_channels')
+    if not rows: return await say(m,db,'b_find.no_channels',menu())
+    if len(rows)>1: return await say(m,db,'b_find.which',keyboard(*[[(ch['title'][:60],f"search:{ch['id']}")] for ch in rows[:50]]))
+    await show_candidate(m,m.from_user.id,rows[0]['id'],db,await admin_on(db,config,m.from_user.id),moderator)
+
+@router.message(F.text=='Мои каналы')
+async def my_channels(m:Message,state:FSMContext,db:Database,config:Config):
+    await leave(state)
+    rows=await db.channels(m.from_user.id)
+    if not rows: return await say(m,db,'b_find.no_channels',menu())
     for ch in rows:
-        state=await render(db,'b_card.active' if ch['is_active'] else 'b_card.paused')
-        await send(m.answer,text=fill(Rich('{card}\n{state}'),card=await card(db,ch),state=state),
-            reply_markup=keyboard([('🔍 Искать ВП',f"search:{ch['id']}")],[link_button('Открыть РТ-пост',post_url(ch))]),
+        status=await render(db,'b_card.active' if ch['is_active'] else 'b_card.paused')
+        await send(m.answer,text=fill(Rich('{card}\n{state}'),card=await card(db,ch),state=status),
+            reply_markup=keyboard([('🔍 Искать ВП',f"search:{ch['id']}")],
+                [link_button('Открыть РТ-пост',post_url(ch)),app_button('⚙️ Настроить',f"{config.public_url}/?edit={ch['id']}")]),
             link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 async def show_candidate(m,user,cid,db,admin=False,ai=None):
@@ -209,8 +286,9 @@ def partner_ch(d):
     return dict(username=d['a_username'],tg_channel_id=d['a_tg'],promo_post_message_id=d['a_promo_mid'])
 
 @router.message(F.text=='Заявки')
-async def inbox(m:Message,db:Database,config:Config):
-    rows=await db.deals(m.from_user.id)
+async def inbox(m:Message,state:FSMContext,db:Database,config:Config):
+    await leave(state)
+    rows=[d for d in await db.deals(m.from_user.id) if d['status'] in ('pending','approved')]      # finished ones: Mini App, «Мои ВП»
     if not rows: return await say(m,db,'b_find.no_requests')
     for d in rows[:20]:
         buttons=[]
@@ -220,8 +298,8 @@ async def inbox(m:Message,db:Database,config:Config):
             buttons.append([('↩️ Отозвать заявку' if d['status']=='pending' else '🚫 Отменить ВП',f"cancel:{d['id']}")])
         buttons.append([link_button('Открыть РТ-пост',post_url(partner_ch(d)))])
         buttons.append([app_button('Открыть в приложении',config.public_url+'/?tab=deals')])
-        text=await render(db,'b_card.deal',id=d['id'],sender=d['a_title'],receiver=d['b_title'],status=await render(db,'b_card.st_'+d['status']),
-                          sender_hours=d['a_duration'],receiver_hours=d['b_duration'],link=post_url(partner_ch(d)))
+        text=await render(db,'b_card.deal',id=d['id'],sender=chan(d,'a_title','a_username'),receiver=chan(d,'b_title','b_username'),status=await render(db,'b_card.st_'+d['status']),
+                          sender_hours=d['a_duration'],receiver_hours=d['b_duration'],link=linked('открыть',post_url(partner_ch(d))))
         await send(m.answer,text=text,reply_markup=keyboard(*buttons),
           link_preview_options=LinkPreviewOptions(is_disabled=True))
 
@@ -339,5 +417,5 @@ async def admin_action(q:CallbackQuery,db:Database,bot:Bot,config:Config):
         ch=await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1 AND deleted_at IS NULL',ident)
         if not ch: return await ack(q,'Визитка уже удалена.',show_alert=True)
         await drop_channel(bot,db,ident)
-        await notify(bot,ch['owner_id'],await render(db,'b_req.admin_removed',channel=ch['title']))
+        await notify(bot,ch['owner_id'],await render(db,'b_req.admin_removed',channel=chan(ch)))
         await ack(q,'Визитка удалена.',show_alert=True)

@@ -1,10 +1,10 @@
 import logging
 import re
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, LinkPreviewOptions, WebAppInfo
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, LinkPreviewOptions, WebAppInfo, KeyboardButton, KeyboardButtonRequestChat, ChatAdministratorRights
 from database import DomainError
 from schedule import when_text
-from texts import render,send
+from texts import Rich,fill,join,linked,render,send
 
 log=logging.getLogger(__name__)
 
@@ -25,11 +25,36 @@ def post_url(ch):
     cid=str(ch['tg_channel_id'])
     return f"https://t.me/c/{cid[4:] if cid.startswith('-100') else abs(int(cid))}/{ch['promo_post_message_id']}"
 
+def chan(ch,title='title',username='username'):
+    """Channel name that opens the channel. A private one has no address that would work for strangers."""
+    return linked(ch[title],f"https://t.me/{ch[username]}") if ch[username] else ch[title]
+
+def chan_list(rows,title='title',username='username'):
+    names=[fill(Rich('«{c}»'),c=chan(r,title,username)) for r in rows[:10]]
+    return fill(Rich('{names}{more}'),names=join(names),more=' и другие' if len(rows)>10 else '')
+
+# ---------- connecting a channel: Telegram itself shows the person's channels and gives the bot its rights ----------
+def _rights(**on):
+    names=[k for k,f in ChatAdministratorRights.model_fields.items() if f.is_required()]
+    return ChatAdministratorRights(**{**dict.fromkeys(names,False),**on})
+
+ADD_CHANNEL='➕ Добавить канал'
+
+def pick_channel_button(text=ADD_CHANNEL):
+    """Lists only channels where the person may appoint admins: elsewhere Telegram would refuse at the last step."""
+    need=dict(can_post_messages=True,can_delete_messages=True)
+    return KeyboardButton(text=text,request_chat=KeyboardButtonRequestChat(request_id=1,chat_is_channel=True,
+        user_administrator_rights=_rights(can_promote_members=True,**need),bot_administrator_rights=_rights(**need)))
+
+def add_bot_link(username):
+    """The same through a link, for apps that do not know the button."""
+    return f"https://t.me/{username}?startchannel&admin=post_messages+delete_messages"
+
 async def card(db,ch):
     r=await db.rating(ch['id'])   # None = has not hosted anybody's post yet
     rating=await (render(db,'b_card.rating',percent=r['score'],kept=r['ok'],broken=r['broken']) if r else render(db,'b_card.rating_new'))
-    return await render(db,'b_card.card',channel=ch['title'],subs=ch['subs_count'],minimum=ch['min_subs'],rating=rating,
-                        dni=(', '.join(ch['dni_words']) or '—')[:1500],hours=ch['vp_duration_hours'],link=post_url(ch))
+    return await render(db,'b_card.card',channel=chan(ch),subs=ch['subs_count'],minimum=ch['min_subs'],rating=rating,
+                        dni=(', '.join(ch['dni_words']) or '—')[:1500],hours=ch['vp_duration_hours'],link=linked('открыть',post_url(ch)))
 
 def keyboard(*rows):
     """Rows of (label, callback_data) tuples or ready-made InlineKeyboardButtons."""
@@ -76,11 +101,11 @@ async def post_alive(bot,chat_id,message_id):
 
 async def drop_channel(bot,db,cid):
     """Remove a channel and tell the partners whose requests or planned posts went with it."""
-    title=await db.pool.fetchval('SELECT title FROM channels WHERE id=$1',cid)
+    gone=await db.pool.fetchrow('SELECT title,username FROM channels WHERE id=$1',cid)
     partners=await db.open_partners(cid)
     until=await db.remove_channel(cid)
     for p in partners:
-        await tell(bot,db,p['owner_id'],'cancels',await render(db,'b_req.gone',partner=title,channel=p['title']))
+        await tell(bot,db,p['owner_id'],'cancels',await render(db,'b_req.gone',partner=chan(gone),channel=chan(p)))
     return until
 
 async def ban_user(bot,db,admin,user):
@@ -91,13 +116,13 @@ async def ban_user(bot,db,admin,user):
 async def cancel_and_tell(bot,db,user,did):
     """-> what was cancelled: 'pending' (request withdrawn) or 'approved'."""
     d=await db.cancel_deal(user,did)
-    a,b=[await db.pool.fetchrow('SELECT id,owner_id,title FROM channels WHERE id=$1',d[k]) for k in ('channel_a_id','channel_b_id')]
+    a,b=[await db.pool.fetchrow('SELECT id,owner_id,title,username FROM channels WHERE id=$1',d[k]) for k in ('channel_a_id','channel_b_id')]
     mine,other=(a,b) if a['owner_id']==user else (b,a)
     if other['owner_id']!=user:
         if d['status']=='pending':
-            await tell(bot,db,other['owner_id'],'requests',await render(db,'b_req.withdrawn',partner=mine['title'],channel=other['title']))
+            await tell(bot,db,other['owner_id'],'requests',await render(db,'b_req.withdrawn',partner=chan(mine),channel=chan(other)))
         else:
-            await tell(bot,db,other['owner_id'],'cancels',await render(db,'b_req.cancelled',partner=mine['title'],channel=other['title']))
+            await tell(bot,db,other['owner_id'],'cancels',await render(db,'b_req.cancelled',partner=chan(mine),channel=chan(other)))
     return d['status']
 
 async def inspect_channel(bot,chat_id,user):
@@ -171,8 +196,8 @@ async def send_request(bot,db,result,app_url=None,slot=None):
               [link_button('Открыть РТ-пост',post_url(a))]]
         if app_url: rows.append([app_button('Открыть в приложении',app_url)])
         about=await card(db,a)
-        text=(await render(db,'b_req.incoming_auto',channel=b['title'],card=about,when=slot[0],zone=slot[1]) if slot else
-              await render(db,'b_req.incoming',channel=b['title'],card=about))
+        text=(await render(db,'b_req.incoming_auto',channel=chan(b),card=about,when=slot[0],zone=slot[1]) if slot else
+              await render(db,'b_req.incoming',channel=chan(b),card=about))
         await tell(bot,db,b['owner_id'],'requests',text,keyboard(*rows))
 
 def soon(t):
@@ -186,9 +211,9 @@ async def send_decision(bot,db,did,a,b,accepted,auto=False,times=None,postponed=
     """Tell the requester (channel A) what happened and exactly when posts go live."""
     tz=a['tz']
     undo=keyboard([('🚫 Отменить ВП',f"cancel:{did}")])
-    say=lambda key,markup=undo,**v:tell_text(bot,db,a['owner_id'],'decisions',key,markup,partner=b['title'],**v)
+    say=lambda key,markup=undo,**v:tell_text(bot,db,a['owner_id'],'decisions',key,markup,partner=chan(b),**v)
     if not accepted:
-        return await say('b_req.declined_auto' if auto else 'b_req.declined',None,channel=a['title'])
+        return await say('b_req.declined_auto' if auto else 'b_req.declined',None,channel=chan(a))
     if auto:
         slot=(times or {}).get('slot')
         return await (say('b_req.accepted_auto',when=when_text(slot,tz)) if slot else say('b_req.accepted_auto_noslot'))
@@ -196,7 +221,7 @@ async def send_decision(bot,db,did,a,b,accepted,auto=False,times=None,postponed=
 
 async def send_release(bot,db,deal,a,b,times):
     """Autopilot slot reached: tell the partner exactly when both posts go live."""
-    await tell_text(bot,db,b['owner_id'],'posts','b_post.auto_out',partner=a['title'],
+    await tell_text(bot,db,b['owner_id'],'posts','b_post.auto_out',partner=chan(a),
                     mine=at_text(times[b['id']],b['tz']),theirs=at_text(times[a['id']],b['tz']))
 
 async def backfill_previews(db,bot,pause=0.6):
@@ -259,7 +284,7 @@ async def notify_post_edited(bot,db,ch):
             buttons.append([('🚫 Отменить ВП',f"cancel:{row['deal_id']}")])
         buttons.append([('🔕 Не уведомлять об изменениях','edits:off')])
         key='b_edit.pending' if row['status']=='pending' else 'b_edit.queued' if row['cancellable'] else 'b_edit.published'
-        await notify(bot,user,await render(db,key,partner=ch['title'],channel=row['partner_title']))
+        await notify(bot,user,await render(db,key,partner=chan(ch),channel=chan(row,'partner_title','partner_username')))
         try:
             await bot.copy_message(chat_id=user,from_chat_id=ch['tg_channel_id'],message_id=ch['promo_post_message_id'],
                                    reply_markup=keyboard(*[b for b in buttons if b]))

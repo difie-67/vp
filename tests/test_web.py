@@ -66,7 +66,7 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call(42,'POST',f'/channels/{a}/swipe',{'target':b,'action':'like'}))[0],200)
         # notification carries the RT link as a button and text
         args,kw=self.bot.send_message.await_args
-        self.assertIn('https://t.me/alpha/5',args[1]);self.assertIn('t.me/alpha/5',str(kw['reply_markup']))
+        self.assertIn('https://t.me/alpha/5',[e.url for e in kw['entities']]);self.assertIn('t.me/alpha/5',str(kw['reply_markup']))
         st,deals=await self.call(42,'GET','/deals')
         self.assertEqual((deals[0]['incoming'],deals[0]['partner']['id']),(True,a))
         self.assertEqual((await self.call(42,'POST',f"/deals/{deals[0]['id']}/decision",{'accept':True}))[0],200)
