@@ -133,8 +133,9 @@ async def api_auth(req,handler):
 async def me(r):
     cfg=r.app['config']
     ai=r.app.get('moderator')
-    health=await ai.health() if ai else {'state':'off'}
-    return response({'id':r['user'],'ai':{k:health.get(k) for k in ('state','until')},'bot':r.app.get('bot_username'),'admin_available':r['user'] in cfg.admin_ids,
+    admin=r['user'] in cfg.admin_ids
+    health=(await ai.health() if ai else {'state':'off'}) if admin else {}       # the state of the AI is the admins' business
+    return response({'id':r['user'],'ai':{k:health.get(k) for k in ('state','until')} if admin else None,'bot':r.app.get('bot_username'),'admin_available':admin,
                      'admin_mode':await admin_flag(r),'notify':await r.app['db'].notify_prefs(r['user'])})
 
 async def prefs(r):

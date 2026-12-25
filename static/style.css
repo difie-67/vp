@@ -161,7 +161,15 @@ svg{display:block}
 .act.sm span.c{width:46px;height:46px}.act.sm svg{width:20px;height:20px}
 .act.no svg{fill:var(--red)}
 .hint{position:relative;text-align:center;font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:16px}
-.after-deck{margin-top:24px}
+.after-deck{margin-top:20px;text-align:center}
+.choices{display:grid;gap:12px}
+.choice{display:grid;gap:7px;width:100%;text-align:left;padding:16px 18px;border-radius:22px;border:2px solid #000;background:rgba(255,255,255,.07);box-shadow:0 4px 0 #000,inset 0 0 0 1px rgba(255,255,255,.1);color:var(--cream)}
+.choice:active{transform:translateY(3px);box-shadow:0 1px 0 #000,inset 0 0 0 1px rgba(255,255,255,.1)}
+.choice.on{box-shadow:0 4px 0 #000,inset 0 0 0 2px var(--lime)}
+.choice-top{display:flex;align-items:center;gap:10px}.choice-top b{font-size:18px;font-weight:600;letter-spacing:-.02em}
+.choice-top svg{width:18px;height:14px;fill:var(--lime)}.choice-top>:last-child{margin-left:auto;flex:none;color:var(--lime)}
+.choice-text{color:var(--muted);font-size:13.5px;line-height:1.45}
+.choice-state{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:12.5px;color:var(--lime)}
 
 /* autopilot */
 .auto-head{display:flex;justify-content:space-between;align-items:center;gap:14px}
@@ -403,8 +411,8 @@ nav button,.act,.stats small{font-size:11.5px}
 /* controls: pills */
 .btn{border-radius:99px;padding:14px 22px}.btn.sm{border-radius:99px;padding:9px 14px}.row.three .btn{padding:12px 6px}
 .btn.lime{box-shadow:0 4px 0 var(--sh),inset 0 1px 0 rgba(255,255,255,.5)}
-.seg{border-radius:99px;background:var(--dock)}
-.seg button{border-radius:99px}
+.seg{border-radius:99px;background:var(--dock);padding:3px}
+.seg button{border-radius:99px;padding:7px 8px}
 .pick,.pill,.badge{border-radius:99px}
 .round{background:var(--dock)}
 nav{border-radius:30px}nav button{border-radius:24px}

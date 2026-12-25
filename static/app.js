@@ -384,6 +384,7 @@ async function render(){
   if(S.view?.name==='texts')return textsScreen(my);
   if(S.view?.name==='notify')return content.append(notifyScreen());
   if(S.view?.name==='history')return historyScreen(my);
+  if(S.view?.name==='auto')return autoScreen(my);
   if(S.view?.name==='add')return content.append(addScreen());
   if(S.view?.name==='edit')return content.append(editScreen(S.channels.find(c=>c.id===S.view.id)));
   if(S.tab==='channels')return content.append(...channelsScreen());
@@ -401,11 +402,11 @@ async function searchScreen(my){
   const own=S.channels.find(c=>c.id===S.selected);
   const mode=S.searchMode[own.id]||(own.auto?'auto':'manual');
   content.append(seg([['manual',tx('search.manual')],['auto',tx('auto.title'),own.auto?h('i',{class:'dot'}):null]],mode,m=>{S.searchMode[own.id]=m;render()}));
-  if(mode==='auto')return autoScreen(own,my);
+  if(mode==='auto')return autoChoice(own,my);
   if(!own.policy?.set)return content.append(policyQuestion(own));
   if(!own.is_active)return content.append(empty('smug',tx('search.paused_title'),tx('search.paused_text'),btn(tx('search.paused_button'),'line',()=>openEdit(own.id))));
   const holder=h('div',{});content.append(holder);
-  content.append(h('div',{class:'after-deck'},btn(tx('history.title'),'line block',()=>{S.view={name:'history'};render()})));
+  content.append(h('div',{class:'after-deck'},btn(tx('history.title'),'line sm',()=>{S.view={name:'history'};render()})));
   // nothing is searched (and the AI is not asked) until the person says so: they may have come to edit DNI first
   const go=()=>{S.go=own.id},asked=S.go===own.id;S.go=null;   // one press = one search; coming back to the tab does not start it
   if(!asked)return holder.append(empty('think',tx('search.ready_title'),own.dni_words.length?tx('search.ready_dni'):tx('search.ready_nodni'),
@@ -443,9 +444,10 @@ async function searchScreen(my){
   await pull();
 }
 
-// a clear answer to "is the neural network alive": people see it before a search, admins get details in the panel
+// a clear answer to "is the neural network alive", for admins only (details are in the panel)
 const aiTime=x=>new Date(x).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
 function aiLine(own){
+  if(!S.me.admin_available)return '';
   const a=S.me.ai||{},bad=['limit','down','off'].includes(a.state);
   if(!bad&&(!own.dni_words.length||!['ok','busy'].includes(a.state)))return '';   // nothing for it to do here, or nobody knows
   return h('div',{class:'ai-line '+a.state},h('i',{}),h('span',{},tx('search.ai_'+a.state,{time:a.until?aiTime(a.until):''})));
@@ -467,12 +469,30 @@ function miniRow(ch,state){
   row.append(h('div',{},h('b',{},ch.title),h('small',{},fmt(ch.subs_count)+' подписчиков · '+state)),more);
   return row;
 }
-async function autoScreen(own,my){
+// first only the choice between the two ways to publish; days, times and numbers are on the page behind each
+async function autoChoice(own,my){
+  const holder=h('div',{},h('div',{class:'skeleton',style:'height:220px'}));content.append(holder);
+  let ap;try{ap=await api(`/channels/${own.id}/autopilot`)}catch(err){holder.replaceChildren();return showError(err.message)}
+  if(my!==S.epoch)return;
+  const state=()=>(ap.mode==='slots'?[slotText(ap.next_run),tx('auto.ready_n',{n:ap.ready.length,quota:ap.quota})]:
+    [ap.no_limit?tx('auto.taken_all',{n:ap.taken}):tx('auto.taken_n',{n:ap.taken,quota:ap.quota}),tx('auto.waiting_n',{n:ap.waiting.length})]);
+  const card=(mode,title,text)=>{const on=ap.enabled&&ap.mode===mode;
+    return h('button',{type:'button',class:'choice'+(on?' on':''),onclick:()=>{S.view={name:'auto',mode};render()}},
+      h('span',{class:'choice-top'},h('b',{},title),on?h('span',{class:'pill on'},tx('auto.pill_on')):null,raw(PIXEL_ARROW)),
+      h('span',{class:'choice-text'},text),
+      on?h('span',{class:'choice-state'},state().map(x=>h('span',{},x))):null)};
+  holder.replaceChildren(h('div',{class:'choices fade'},h('p',{class:'muted small'},tx('auto.choose')),
+    card('slots',tx('auto.mode_slots'),tx('auto.pick_slots')),card('now',tx('auto.mode_now'),tx('auto.pick_now'))));
+}
+async function autoScreen(my){
+  const own=S.channels.find(c=>c.id===S.selected),mode=S.view.mode,free=mode==='now';
+  if(!own){S.view=null;return render()}
+  content.append(heading(free?tx('auto.mode_now'):tx('auto.mode_slots'),tx('auto.page_sub',{channel:own.title})));
   const holder=h('div',{},h('div',{class:'skeleton',style:'height:260px'}));content.append(holder);
   let ap;try{ap=await api(`/channels/${own.id}/autopilot`)}catch(err){holder.replaceChildren();return showError(err.message)}
   if(my!==S.epoch)return;
   const tz=ap.tz||Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/Moscow';
-  let days=new Set(ap.weekdays),enabled=ap.enabled,mode=ap.mode,limited=!ap.no_limit;
+  let days=new Set(ap.weekdays),enabled=ap.enabled&&ap.mode===mode,limited=!ap.no_limit;
   const dayRow=h('div',{class:'days'});
   const paintDays=()=>dayRow.replaceChildren(...DAYS.map((d,i)=>h('button',{type:'button',class:'pick'+(days.has(i)?' on':''),onclick:()=>{days.has(i)?days.delete(i):days.add(i);paintDays()}},d)));
   paintDays();
@@ -487,18 +507,17 @@ async function autoScreen(own,my){
   };
   const sw=h('button',{type:'button',class:'switch'+(enabled?' on':''),role:'switch','aria-checked':String(enabled),'aria-label':tx('auto.title'),
     onclick:()=>run(()=>save(!enabled))});
-  const now=ap.mode==='now',endless=now&&ap.no_limit,ready=now?ap.taken:ap.ready.length,pct=Math.min(100,Math.round(ready/ap.quota*100));
+  const endless=free&&ap.no_limit,ready=free?ap.taken:ap.ready.length,pct=Math.min(100,Math.round(ready/ap.quota*100));
   const status=h('div',{class:'auto-status'},
-    h('div',{class:'auto-head'},h('div',{},h('h2',{},tx('auto.title')),h('small',{},enabled?tx('auto.on'):tx('auto.off'))),sw),
-    enabled&&h('div',{class:'slot'},h('span',{class:'cap'},tx(now?'auto.now_title':'auto.slot')),h('b',{},now?tx('auto.now_when'):slotText(ap.next_run))),
-    endless?null:h('div',{class:'meter'},h('i',{style:`width:${pct}%`})),
-    h('div',{class:'meter-text'},h('span',{},endless?tx('auto.taken_all',{n:ready}):tx(now?'auto.taken_n':'auto.ready_n',{n:ready,quota:ap.quota})),h('span',{},tx('auto.waiting_n',{n:ap.waiting.length}))));
+    h('div',{class:'auto-head'},h('div',{},h('h2',{},tx('auto.title')),h('small',{},enabled?tx('auto.on'):ap.enabled?tx('auto.other'):tx('auto.off'))),sw),
+    enabled&&h('div',{class:'slot'},h('span',{class:'cap'},tx(free?'auto.now_title':'auto.slot')),h('b',{},free?tx('auto.now_when'):slotText(ap.next_run))),
+    !enabled||endless?null:h('div',{class:'meter'},h('i',{style:`width:${pct}%`})),
+    enabled&&h('div',{class:'meter-text'},h('span',{},endless?tx('auto.taken_all',{n:ready}):tx(free?'auto.taken_n':'auto.ready_n',{n:ready,quota:ap.quota})),h('span',{},tx('auto.waiting_n',{n:ap.waiting.length}))));
   const form=h('form',{class:'auto-form'}),how=h('details',{class:'how'});
   const paint=()=>{
-    const free=mode==='now',submit=h('button',{type:'submit',class:'btn lime block'},!enabled?tx('auto.enable'):free?tx('auto.save_now'):tx('auto.save'));
-    const kind=seg([['slots',tx('auto.mode_slots')],['now',tx('auto.mode_now')]],mode,m=>{mode=m;paint()});kind.classList.add('flat');
+    const submit=h('button',{type:'submit',class:'btn lime block'},!enabled?tx('auto.enable'):free?tx('auto.save_now'):tx('auto.save'));
     const limit=h('button',{type:'button',class:'switch'+(limited?' on':''),role:'switch','aria-checked':String(limited),'aria-label':tx('auto.limit'),onclick:()=>{limited=!limited;paint()}});
-    form.replaceChildren(...[kind,...(free?[h('small',{class:'muted'},tx('auto.now_hint')),
+    form.replaceChildren(...[...(free?[h('small',{class:'muted'},tx('auto.now_hint')),
       h('div',{class:'auto-head limit'},h('div',{},h('b',{},tx('auto.limit')),h('small',{},limited?tx('auto.limit_hint'):tx('auto.nolimit_hint'))),limit),
       limited?fieldBlock(tx('auto.quota'),quota):null]:
       [fieldBlock(tx('auto.days'),dayRow,tx('auto.days_hint')),
@@ -512,7 +531,7 @@ async function autoScreen(own,my){
   const lists=h('div',{class:'stack'},
     ap.ready.length?h('div',{class:'plain-list'},h('div',{class:'cap'},tx('auto.ready')),ap.ready.map(c=>miniRow(c,tx('auto.row_accepted')))):null,
     ap.waiting.length?h('div',{class:'plain-list'},h('div',{class:'cap'},tx('auto.waiting')),ap.waiting.map(c=>miniRow(c,tx('auto.row_sent')))):null);
-  holder.replaceChildren(h('div',{class:'stack fade'},status,form,lists,how));
+  holder.replaceChildren(h('div',{class:'stack fade'},status,form,lists,how,h('div',{class:'after-deck'},btn(tx('form.back'),'line sm',()=>{S.view=null;render()}))));
 }
 
 /* skipped earlier: take a skip back and propose a VP after all */
