@@ -210,10 +210,10 @@ async def candidates(r):
         await ai.changed(int(since),15)
     version=ai.version if ai else 0            # read before the state: a change in between is then never missed
     rows=await db.candidates(r['user'],cid,await admin_flag(r))
-    found=await ai.select(own,rows) if ai else {'ready':rows,'checking':0,'more':False,'steps':[],'stage':'queue'}
-    ready=found.pop('ready')
-    return response({**found,'items':await pubs(r,ready[:PAGE]),'more':found['more'] or len(ready)>PAGE,
-                     'version':version,'paused':bool(ai and (ai.client.paused or found.get('limited')))})
+    found=await ai.select(own,rows) if ai else {'ready':rows,'unchecked':set(),'checking':0,'more':False,'steps':[],'stage':'queue'}
+    ready,unchecked=found.pop('ready'),found.pop('unchecked')
+    items=[{**x,'unchecked':x['id'] in unchecked} for x in await pubs(r,ready[:PAGE])]
+    return response({**found,'items':items,'more':found['more'] or len(ready)>PAGE,'version':version,'unchecked':bool(unchecked)})
 
 async def swipe(r):
     data=await r.json()
@@ -366,15 +366,16 @@ async def emoji(r):
     return response(found)
 
 def autopilot_view(ap):
-    return {'enabled':ap['enabled'],'weekdays':list(ap['weekdays']),'time':ap['at_time'].strftime('%H:%M'),'tz':ap['tz'],
+    return {'mode':ap['mode'],'no_limit':ap['no_limit'],'enabled':ap['enabled'],'weekdays':list(ap['weekdays']),'time':ap['at_time'].strftime('%H:%M'),'tz':ap['tz'],
             'quota':ap['quota'],'gap':ap['gap_minutes'],'next_run':ap['next_run']}
 
 async def get_autopilot(r):
     db,cid=r.app['db'],int(r.match_info['cid'])
     await db.owned(r['user'],cid)
     ap=await db.autopilot(cid)
-    view=autopilot_view(ap) if ap else {'enabled':False,'weekdays':[3],'time':'17:00','tz':None,'quota':5,'gap':30,'next_run':None}
+    view=autopilot_view(ap) if ap else {'mode':'slots','no_limit':False,'enabled':False,'weekdays':[3],'time':'17:00','tz':None,'quota':5,'gap':30,'next_run':None}
     deals=await db.auto_deals(cid)
+    view['taken']=(await db.auto_progress(ap))[0] if ap else 0
     owners=await db.owners(deals)
     ratings=await db.ratings([x['id'] for x in deals])
     view['ready']=[dict(public(x,r['user'],owners,ratings),deal_id=x['deal_id']) for x in deals if x['status']=='approved']
@@ -387,6 +388,8 @@ async def put_autopilot(r):
     weekdays=sorted({int(x) for x in d['weekdays']})
     hh,mm=(int(x) for x in str(d['time']).split(':'))
     quota,gap,enabled=int(d['quota']),int(d['gap']),d['enabled']
+    mode,no_limit=d.get('mode','slots'),d.get('no_limit',False)
+    if mode not in ('slots','now') or type(no_limit) is not bool: raise ValueError()
     try:
         ZoneInfo(d['tz'])
     except (ZoneInfoNotFoundError,ValueError,TypeError):
@@ -396,10 +399,10 @@ async def put_autopilot(r):
     at=dtime(hh,mm)
     now=await db.pool.fetchval('SELECT now()')
     before=await db.autopilot(cid)
-    await db.save_autopilot(r['user'],cid,enabled,weekdays,at,d['tz'],quota,gap,next_slot(weekdays,at,d['tz'],now) if enabled else None)
+    await db.save_autopilot(r['user'],cid,enabled,weekdays,at,d['tz'],quota,gap,next_slot(weekdays,at,d['tz'],now) if enabled and mode=='slots' else None,mode,no_limit)
     await db.pool.execute('UPDATE channels SET tz=$2 WHERE id=$1',cid,d['tz'])
-    if before and before['enabled'] and not enabled:
-        for deal,a,b,times in await db.release_auto(cid,now,gap):   # switched to manual: accepted partners go out right away
+    if before and before['enabled'] and before['mode']=='slots' and not (enabled and mode=='slots'):
+        for deal,a,b,times in await db.release_auto(cid,now,gap):   # no slots any more: accepted partners go out right away
             await send_release(r.app['bot'],db,deal,a,b,times)
     if enabled:
         task=asyncio.create_task(r.app['autopilot'].tick(cid))   # start searching right now, not at the slot

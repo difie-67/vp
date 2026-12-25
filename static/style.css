@@ -166,6 +166,7 @@ svg{display:block}
 /* autopilot */
 .auto-head{display:flex;justify-content:space-between;align-items:center;gap:14px}
 .auto-head h2{font-size:22px;letter-spacing:-.03em;color:var(--cream)}
+.auto-head.limit b{color:var(--cream)}.slot+.meter-text{margin-top:10px}
 .auto-head small{display:block;color:var(--muted);font-size:12.5px;margin-top:3px}
 .slot{margin-top:14px;display:grid;gap:4px}.slot b{font-size:17px;color:var(--cream);font-weight:600}
 .meter{height:8px;border-radius:99px;background:rgba(0,0,0,.3);margin:16px 0 8px;overflow:hidden}

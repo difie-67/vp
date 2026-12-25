@@ -23,6 +23,7 @@ BATCH_CHARS=24000   # posts of one request together: the smallest models read ab
 BATCH=30            # checks per request: the daily quota counts requests, not checks
 ENOUGH=6            # this many cleared candidates in hand -> nothing new is asked yet
 PERSONAL=300        # new checks one person may cause per day: nobody can use up everybody's quota alone
+PATIENCE=60         # seconds without a good answer after which a person sees unchecked cards instead of waiting
 REST,REST_AUTO=60,900   # seconds without requests after a failed series: while a person waits / for the autopilot
 
 class AIError(Exception):
@@ -187,6 +188,8 @@ class Moderator:
         self.streak=0          # failed series in a row: every attempt costs quota, so the pauses grow
         self.spent={}          # (person, day) -> new checks caused
         self.failed_at=None    # end of the last failed series
+        self.asking_since=None # when the work without a good answer began
+        self.waived=set()      # checks a person was shown as "not checked": their like does not wait for the answer
         self.warmed=False
         self.last_search=None  # what the latest search of a person gave the model to do
         self.probing=None      # a connection test started by an admin
@@ -260,7 +263,12 @@ class Moderator:
         """Last look before a request is sent: the post or the DNI may have changed since the card was shown."""
         b=await self.db.pool.fetchrow('SELECT * FROM channels WHERE id=$1 AND deleted_at IS NULL',target)
         if not b: raise DomainError('Кандидат больше недоступен. Обновите поиск.')
-        both=[await self.verdict(s,d,a['owner_id']) for s,d in self.pairs(a,b)]
+        both=[]
+        for s,d in self.pairs(a,b):
+            key=digest(post_text(s),dni_text(d));known=(await self.db.verdicts([key])).get(key)
+            if known is None and (tampering(post_text(s)) or tampering(dni_text(d))): known=False
+            if known is None and (key in self.waived or self.stalled()): known=True
+            both.append(await self.verdict(s,d,a['owner_id']) if known is None else known)
         if False in both: raise DomainError('Этот канал больше не подходит по DNI.')
         if None in both: raise DomainError('Пост или DNI изменились, проверяем заново. Попробуйте через минуту.')
 
@@ -270,7 +278,8 @@ class Moderator:
         return found['ready'],found['checking']
 
     async def select(self,a,rows,enough=ENOUGH,urgent=True):
-        """Unchecked candidates are withheld. Only as many are sent to the model as one request holds, and only
+        """Unchecked candidates are withheld while the model works; if it is silent, a person gets them marked as
+        `unchecked` (the autopilot never does: nobody looks at its choice). Only as many are sent to the model as one request holds, and only
         when fewer than `enough` are ready: the rest wait until they are really needed."""
         need={b['id']:[(digest(post_text(s),dni_text(d)),s,d) for s,d in self.pairs(a,b)] for b in rows}
         known=await self.db.verdicts([k for checks in need.values() for k,_,_ in checks])
@@ -301,15 +310,21 @@ class Moderator:
                 for k,s,d in missing:
                     self.queue.setdefault(k,(post_text(s),dni_text(d),s['id'],d['id']))
                     if urgent: self.urgent.add(k)
+        loose=urgent and bool(unknown) and (self.stalled() or (limited and not asked))
         if urgent:
-            self.last_search={'at':time.time(),'channel':a['title'],'found':len(rows),'free':free,'refused':refused,
+            self.last_search={'loose':loose,'at':time.time(),'channel':a['title'],'found':len(rows),'free':free,'refused':refused,
                               'passed':len(ready)-free,'unknown':len(unknown)}
         if asked:
             self.kick(urgent)
+        if loose:                                       # cleared ones first; what is refused stays hidden
+            if len(self.waived)>20000: self.waived.clear()
+            self.waived.update(k for _,missing in unknown for k,_,_ in missing)
+            return {'ready':ready+[b for b,_ in unknown],'unchecked':{b['id'] for b,_ in unknown},'checking':0,'limited':limited,
+                    'more':False,'steps':[],'stage':'queue'}
         steps=[{'channel':b['title'],'theirs':any(d['id']==a['id'] for _,_,d in m),'mine':any(s['id']==a['id'] for _,s,_ in m)}
                for b,m in asked if any(k in self.current for k,_,_ in m)]
-        stage='asking' if steps else 'retry' if self.resting(urgent) else 'queue'
-        return {'ready':ready,'checking':len(asked) or limited*len(unknown),'limited':limited and not asked,'more':len(unknown)>len(asked),'steps':steps,'stage':stage}
+        stage='asking' if steps else 'queue'
+        return {'ready':ready,'unchecked':set(),'checking':len(asked) or limited*len(unknown),'limited':limited and not asked,'more':len(unknown)>len(asked),'steps':steps,'stage':stage}
 
     async def health(self):
         """Is the model alive right now? limit / busy / ok / down / idle (nothing asked lately, so nobody knows)."""
@@ -336,6 +351,12 @@ class Moderator:
             except AIError as e: log.warning('AI probe failed: %s',e)
             except Exception: return log.exception('AI probe crashed')
 
+    def stalled(self):
+        """The model does not answer now: out of quota, failing, or silent for too long. Nobody should wait for it."""
+        now=time.monotonic()
+        return bool(self.client.paused or self.resting(True) or (self.failed_at is not None and now-self.failed_at<600)
+                    or (self.asking_since is not None and now-self.asking_since>PATIENCE))
+
     def resting(self,urgent):
         return self.failed_at is not None and time.monotonic()-self.failed_at<(min(REST*2**max(0,self.streak-1),REST_AUTO) if urgent else REST_AUTO)
 
@@ -344,7 +365,7 @@ class Moderator:
             self.task=asyncio.create_task(self.drain())
 
     async def drain(self):
-        failures=0
+        failures=0;self.asking_since=time.monotonic()
         try:
             if not self.warmed: await self.warm()
             while self.queue and failures<4:
@@ -358,7 +379,7 @@ class Moderator:
                 self.current={k for k,_ in batch};self.bump()
                 try:
                     await self.check_dni(batch)
-                    failures=0;self.failed_at=None;self.streak=0
+                    failures=0;self.failed_at=None;self.streak=0;self.asking_since=time.monotonic()
                 except RateLimited as e:
                     log.warning('AI rate limit: %s',e);return       # keys stay queued, the next kick retries
                 except AIError as e:
@@ -368,6 +389,8 @@ class Moderator:
             if failures: self.failed_at=time.monotonic();self.streak+=1
         except Exception:
             self.failed_at=time.monotonic();log.exception('AI queue crashed')
+        finally:
+            self.asking_since=None;self.bump()
 
     async def check_dni(self,batch):
         posts,rules,items={}, {}, []

@@ -145,10 +145,10 @@ class EditedTexts(WebCase):
         st,res=await put(42,'search.find','Поехали </script><b>');self.assertEqual((st,res['changed']),(200,True))
         html=await (await page()).text()
         self.assertIn('Поехали \\u003c/script>',html);self.assertNotIn('/*TEXTS*/',html);self.assertRegex(html,r'app\.js\?v=\w+')
-        self.assertEqual((await put(42,'search.limit','без вставки'))[0],409);self.assertEqual((await put(42,'search.find','{x}'))[0],409)
-        self.assertEqual((await put(42,'search.limit','Ждём {n}'))[0],200);self.assertEqual((await put(42,'no.such','x'))[0],409)
+        self.assertEqual((await put(42,'search.checking','без вставки'))[0],409);self.assertEqual((await put(42,'search.find','{x}'))[0],409)
+        self.assertEqual((await put(42,'search.checking','Ждём {n}'))[0],200);self.assertEqual((await put(42,'no.such','x'))[0],409)
         self.assertFalse((await put(42,'search.find',None))[1]['changed'])
-        self.assertEqual((await self.call(42,'GET','/admin/texts'))[1]['changed'],{'search.limit':'Ждём {n}'})
+        self.assertEqual((await self.call(42,'GET','/admin/texts'))[1]['changed'],{'search.checking':'Ждём {n}'})
     async def test_cancel_and_rating_api(self):
         await self.call(7,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
         await self.call(8,'POST','/channels',{**self.rules,'post_link':'https://t.me/beta/6'})

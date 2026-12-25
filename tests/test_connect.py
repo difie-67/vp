@@ -141,6 +141,14 @@ class Health(unittest.IsolatedAsyncioTestCase):
         finally: self.model.paused=False
     async def test_probe_stops_at_the_limit(self):
         self.model.chat=AsyncMock(side_effect=RateLimited('x'));self.m.probe();await self.m.probing;self.assertEqual(self.model.chat.await_count,1)
+    async def test_chat_card_says_it_was_not_checked(self):
+        from unittest.mock import AsyncMock as A
+        from handlers.bot import show_candidate
+        a=await self.db.register(1,-1,'А','a',10,[],['казино'],0,24,1,promo={'text':'x','entities':[]});await self.db.register(2,-2,'Б','b',10,[],[],0,24,2,promo={'text':'y','entities':[]})
+        self.model.paused,self.model.paused_until=True,time.time()+60;m=NS(answer=A(),answer_photo=A())
+        await show_candidate(m,1,a,self.db,ai=self.m);text=m.answer.await_args.args[0]
+        self.assertIn('не проверен',text);self.assertIn('Б',text)
+        e=m.answer.await_args.kwargs['entities'][0];self.assertEqual(part(text,e.model_dump()),'Б')       # the link has moved with the name
     async def test_why_nobody_was_asked(self):
         a=await self.db.register(1,-1,'А','a',10,[],[],0,24,1);await self.db.register(2,-2,'Б','b',10,[],[],0,24,1)
         await self.m.select(await self.db.owned(1,a),await self.db.candidates(1,a))

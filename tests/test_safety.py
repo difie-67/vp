@@ -96,6 +96,40 @@ class Swap(unittest.IsolatedAsyncioTestCase):
         a,b=await self.make();save=lambda on:self.db.save_autopilot(10,a,on,[3],T(17),'UTC',1,10,utc()+timedelta(days=2) if on else None)
         await save(True);d,_,_=await self.db.swipe(10,a,b,'like',auto=True);await save(False)
         self.assertFalse((await self.db.decide(20,d['id'],True))[3]);self.assertEqual(len(await self.states()),2)
+    # ---------- autopilot without a schedule ----------
+    async def pilot(self,cid,quota=2,no_limit=False,on=True,mode='now'): await self.db.save_autopilot(10,cid,on,[3],T(17),'UTC',quota,10,None,mode,no_limit)
+    async def answer(self,ok,limit=100):
+        for d in await self.db.pool.fetch("SELECT d.id,c.owner_id FROM vp_deals d JOIN channels c ON c.id=channel_b_id WHERE status='pending' ORDER BY d.id LIMIT $1",limit):
+            r=await self.db.decide(d['owner_id'],d['id'],ok)
+        return r
+    async def test_nonstop_with_a_target(self):
+        a,*_=await self.make(6);await self.pilot(a);ap=Autopilot(self.db,self.bot);await ap.tick();await ap.tick()
+        self.assertEqual(await self.val('SELECT count(*) FROM vp_deals'),2)                       # never more requests than the target
+        self.assertFalse(any('по расписанию партнёра' in x for x in self.sent()))
+        await self.answer(False,1);r=await self.answer(True)
+        self.assertFalse(r[3]);self.assertEqual(len(await self.states()),2)                       # queued at once, no slot
+        self.assertLess(await self.val('SELECT max(scheduled_publish_at)-now() FROM post_queue'),timedelta(minutes=1))
+        await ap.tick();await self.answer(True);self.assertTrue(await self.val('SELECT enabled FROM autopilot'))   # the refused one was replaced
+        await ap.tick();await ap.tick()
+        self.assertFalse(await self.val('SELECT enabled FROM autopilot'));self.assertEqual(sum('норма набрана' in x for x in self.sent()),1)
+        self.assertEqual(await self.val('SELECT count(*) FROM vp_deals'),3)
+        await self.pilot(a);await ap.tick();self.assertEqual(await self.val("SELECT count(*) FROM vp_deals WHERE status='pending'"),2)   # a new start counts from zero
+    async def test_nonstop_without_a_target(self):
+        a,*_=await self.make(14);await self.pilot(a,1,True);ap=Autopilot(self.db,self.bot);pending=lambda:self.val('SELECT count(*) FROM vp_deals')
+        await ap.tick();self.assertEqual(await pending(),10);await ap.tick();self.assertEqual(await pending(),13)
+        await self.answer(True);await self.db.register(990,-9990,'Новый','new',100,[],[],0,24,1,promo={'text':'п','media':'text','entities':[]})
+        await ap.tick();self.assertEqual(await pending(),14);self.assertTrue(await self.val('SELECT enabled FROM autopilot'))
+        await self.pilot(a,1,True,on=False);await self.db.register(991,-9991,'Ещё','more',100,[],[],0,24,1);await ap.tick();self.assertEqual(await pending(),14)
+    async def test_nonstop_respects_both_sides(self):
+        a,b,c,d=await self.make(4);await self.db.pool.execute('UPDATE channels SET min_subs=5000 WHERE id=$1',b)
+        await self.db.pool.execute("UPDATE channels SET dni_words='{казино}' WHERE id=$1",c)
+        mod=Moderator(self.db,FakeModel());await self.pilot(a,5,True);ap=Autopilot(self.db,self.bot,moderator=mod)
+        mod.client.fail=ai_module.AIError('down');await ap.tick();await mod.task;await ap.tick()
+        self.assertEqual([r[0] for r in await self.db.pool.fetch('SELECT channel_b_id FROM vp_deals')],[d])      # b: threshold, c: not checked
+    async def test_waiting_for_a_slot_goes_out_after_the_switch(self):
+        a,b=await self.make();await self.pilot(a,mode='slots');d,_,_=await self.db.swipe(10,a,b,'like',auto=True)
+        self.assertTrue((await self.db.decide(20,d['id'],True))[3]);self.assertEqual(await self.states(),[])
+        await self.pilot(a);await Autopilot(self.db,self.bot).tick();self.assertEqual(len(await self.states()),2)
     async def test_deals_already_stuck_are_released(self):
         a,b=await self.make();await self.db.pool.execute("INSERT INTO vp_deals(channel_a_id,channel_b_id,status,auto) VALUES($1,$2,'approved',true)",a,b)
         await Autopilot(self.db,self.bot).tick();self.assertEqual(len(await self.states()),2)

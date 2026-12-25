@@ -1,4 +1,5 @@
-"""Autopilot: finds partners on its own, sends requests, and publishes everything accepted at the owner's slot."""
+"""Autopilot: finds partners on its own, sends requests, and publishes everything accepted at the owner's slot,
+or, without a schedule, as soon as a partner agrees."""
 import asyncio
 import logging
 from datetime import datetime,timedelta
@@ -8,6 +9,7 @@ from telegram_service import send_request,tell_text,send_release,chan,chan_list
 
 log=logging.getLogger(__name__)
 DAYS=('пн','вт','ср','чт','пт','сб','вс')
+BURST=10                         # requests per round without a schedule: the next round is 90 seconds later
 PENDING_TTL=timedelta(days=3)   # unanswered autopilot requests free their place after this
 
 def next_slot(weekdays,at,tz,after):
@@ -35,9 +37,9 @@ class Autopilot:
         async with self.lock:
             rows=await self.db.pool.fetch('''SELECT a.*,c.owner_id,c.title,c.username,c.is_active FROM autopilot a
                 JOIN channels c ON c.id=a.channel_id WHERE a.enabled AND ($1::bigint IS NULL OR a.channel_id=$1)''',channel_id)
-            if channel_id is None:       # accepted after the autopilot was switched off: nobody else would publish them
+            if channel_id is None:       # accepted, but there is no slot any more: nobody else would publish them
                 for r in await self.db.pool.fetch('''SELECT DISTINCT d.channel_a_id AS id,now() AS now FROM vp_deals d LEFT JOIN autopilot p
-                      ON p.channel_id=d.channel_a_id WHERE d.auto AND d.status='approved' AND d.queued_at IS NULL AND NOT coalesce(p.enabled,false)'''):
+                      ON p.channel_id=d.channel_a_id WHERE d.auto AND d.status='approved' AND d.queued_at IS NULL AND NOT coalesce(p.enabled AND p.mode='slots',false)'''):
                     for d,a,b,times in await self.db.release_auto(r['id'],r['now'],30):
                         await send_release(self.bot,self.db,d,a,b,times)
             for ap in rows:
@@ -53,7 +55,7 @@ class Autopilot:
         if slot and slot<=now:
             await self.release(ap,slot)
             slot=next_slot(ap['weekdays'],ap['at_time'],ap['tz'],now)
-            await db.pool.execute('UPDATE autopilot SET next_run=$2 WHERE channel_id=$1',cid,slot)
+            await db.pool.execute('UPDATE autopilot SET next_run=$2 WHERE channel_id=$1 AND mode=$3',cid,slot,'slots')
         if not ap['is_active']:
             return
         silent=await db.pool.fetch('''UPDATE vp_deals d SET status='cancelled',decided_at=now() FROM channels b WHERE d.auto
@@ -61,7 +63,12 @@ class Autopilot:
             RETURNING b.title,b.username''',cid,PENDING_TTL)
         if silent:
             await tell_text(self.bot,db,ap['owner_id'],'decisions','b_pilot.silent',channel=chan(ap),names=chan_list(silent))
-        need=ap['quota']-len(await db.auto_deals(cid))
+        if ap['mode']=='now':
+            taken,waiting=await db.auto_progress(ap)
+            if not ap['no_limit'] and taken>=ap['quota']: return await self.finish(ap,taken)
+            need=BURST if ap['no_limit'] else min(BURST,ap['quota']-taken-waiting)
+        else:
+            need=ap['quota']-len(await db.auto_deals(cid))
         if need<=0:
             return
         owner=ap['owner_id']
@@ -79,6 +86,12 @@ class Autopilot:
             except DomainError:
                 continue
             await send_request(self.bot,db,result,self.app_url,planned)
+
+    async def finish(self,ap,taken):
+        """The target of the mode without a schedule is reached: stop, unless the owner has just changed the settings."""
+        if await self.db.pool.fetchval('''UPDATE autopilot SET enabled=false WHERE channel_id=$1 AND enabled AND mode='now'
+                AND NOT no_limit AND quota=$2 RETURNING true''',ap['channel_id'],ap['quota']):
+            await tell_text(self.bot,self.db,ap['owner_id'],'autopilot','b_pilot.done',channel=chan(ap),n=taken,quota=ap['quota'])
 
     async def release(self,ap,slot):
         released=await self.db.release_auto(ap['channel_id'],slot,ap['gap_minutes'])
