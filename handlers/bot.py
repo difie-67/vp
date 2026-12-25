@@ -47,17 +47,14 @@ async def start(m:Message,state:FSMContext,db:Database):
     await state.clear()
     await say(m,db,'b_start.back' if await db.channels(m.from_user.id) else 'b_start.hello',menu())
 
-async def admin_on(db,config,user):
-    return user in config.admin_ids and await db.admin_mode(user)
-
 @router.message(Command('admin'))
 async def admin(m:Message,db:Database,config:Config):
     if m.from_user.id not in config.admin_ids:
         return await m.answer('Команда недоступна.')
-    enabled=not await db.admin_mode(m.from_user.id)
-    await db.set_admin_mode(m.from_user.id,enabled)
-    await m.answer('Админ-режим включён: в поиске и заявках видны и ваши собственные каналы — удобно, чтобы проверить матчинг одним аккаунтом.'
-                   if enabled else 'Админ-режим выключен: каналы одного владельца снова не матчатся.')
+    enabled=not await db.own_channels(m.from_user.id)
+    await db.set_own_channels(m.from_user.id,enabled)
+    await m.answer('Ваши каналы теперь видны друг другу в поиске и заявках: удобно, чтобы проверить ВП одним аккаунтом.'
+                   if enabled else 'Выключено: свои каналы в поиске снова не показываются.')
 
 @router.message(Command('cancel'))
 async def cancel(m:Message,state:FSMContext,db:Database):
@@ -230,7 +227,7 @@ async def find(m:Message,state:FSMContext,db:Database,config:Config,moderator=No
     rows=await db.channels(m.from_user.id)
     if not rows: return await say(m,db,'b_find.no_channels',menu())
     if len(rows)>1: return await say(m,db,'b_find.which',keyboard(*[[(ch['title'][:60],f"search:{ch['id']}")] for ch in rows[:50]]))
-    await show_candidate(m,m.from_user.id,rows[0]['id'],db,await admin_on(db,config,m.from_user.id),moderator)
+    await show_candidate(m,m.from_user.id,rows[0]['id'],db,await db.own_channels(m.from_user.id),moderator)
 
 @router.message(F.text=='Мои каналы')
 async def my_channels(m:Message,state:FSMContext,db:Database,config:Config):
@@ -267,14 +264,14 @@ async def show_candidate(m,user,cid,db,admin=False,ai=None):
 
 @router.callback_query(F.data.regexp(r'^search:\d+$'))
 async def search(q:CallbackQuery,db:Database,config:Config,moderator=None):
-    try: await show_candidate(q.message,q.from_user.id,int(q.data.split(':')[1]),db,await admin_on(db,config,q.from_user.id),moderator)
+    try: await show_candidate(q.message,q.from_user.id,int(q.data.split(':')[1]),db,await db.own_channels(q.from_user.id),moderator)
     except DomainError as e: return await ack(q,str(e),show_alert=True)
     await ack(q)
 
 @router.callback_query(F.data.regexp(r'^swipe:\d+:\d+:(like|dislike|ban)$'))
 async def swipe(q:CallbackQuery,db:Database,bot:Bot,config:Config,moderator=None):
     _,cid,target,action=q.data.split(':')
-    admin=await admin_on(db,config,q.from_user.id)
+    admin=await db.own_channels(q.from_user.id)
     try:
         if moderator and action=='like': await moderator.guard(await db.owned(q.from_user.id,int(cid)),int(target))
         result=await db.swipe(q.from_user.id,int(cid),int(target),action,admin)
@@ -308,7 +305,7 @@ async def inbox(m:Message,state:FSMContext,db:Database,config:Config):
 @router.callback_query(F.data.regexp(r'^decision:\d+:(yes|no)$'))
 async def decision(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     _,did,action=q.data.split(':')
-    try: a,b,accepted,auto,times=await db.decide(q.from_user.id,int(did),action=='yes',await admin_on(db,config,q.from_user.id))
+    try: a,b,accepted,auto,times=await db.decide(q.from_user.id,int(did),action=='yes',await db.own_channels(q.from_user.id))
     except DomainError as e: return await ack(q,str(e),show_alert=True)
     await ack(q,f"ВП принят — пост выйдет: {when_text(times[b['id']],b['tz'])}" if accepted and not auto else ('ВП принят' if accepted else 'Отклонено'),show_alert=accepted and not auto)
     await set_keys(q,reply_markup=None)
@@ -338,7 +335,7 @@ async def postpone(q:CallbackQuery,db:Database,bot:Bot,config:Config):
     _,days,hour=POSTPONE[key]
     zone=ZoneInfo(deal['tz'])
     at=datetime.combine(datetime.now(zone).date()+timedelta(days=days),time(hour),tzinfo=zone)
-    try: a,b,accepted,auto,times=await db.decide(q.from_user.id,int(did),True,await admin_on(db,config,q.from_user.id),at)
+    try: a,b,accepted,auto,times=await db.decide(q.from_user.id,int(did),True,await db.own_channels(q.from_user.id),at)
     except DomainError as e: return await ack(q,str(e),show_alert=True)
     await ack(q,'ВП принят и отложен',show_alert=False)
     await set_keys(q,reply_markup=None)

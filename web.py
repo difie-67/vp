@@ -88,9 +88,9 @@ def parse_policy(p):
         raise ValueError()
     return mode,days or [0,1,2,3,4,5,6],f,t,tz
 
-async def admin_flag(r):
-    """Admin mode = user is listed in ADMIN_IDS and switched the mode on: owners are not filtered."""
-    return r['user'] in r.app['config'].admin_ids and await r.app['db'].admin_mode(r['user'])
+async def own_flag(r):
+    """The person switched on "offer my channels to each other"."""
+    return await r.app['db'].own_channels(r['user'])
 
 def check_rules(d):
     tags,dni=[],parse_words(d.get('dni') or '')   # topics were dropped: the RT post speaks for itself
@@ -136,7 +136,7 @@ async def me(r):
     admin=r['user'] in cfg.admin_ids
     health=(await ai.health() if ai else {'state':'off'}) if admin else {}       # the state of the AI is the admins' business
     return response({'id':r['user'],'ai':{k:health.get(k) for k in ('state','until')} if admin else None,'bot':r.app.get('bot_username'),'admin_available':admin,
-                     'admin_mode':await admin_flag(r),'notify':await r.app['db'].notify_prefs(r['user'])})
+                     'own_channels':await own_flag(r),'notify':await r.app['db'].notify_prefs(r['user'])})
 
 async def prefs(r):
     d=await r.json()
@@ -154,13 +154,11 @@ async def report(r):
         await send_report(r.app['bot'],db,r.app['config'].admin_ids,ch,r['user'],on,by)
     return response({'ok':True,'duplicate':not new})
 
-async def admin_mode(r):
-    if r['user'] not in r.app['config'].admin_ids:
-        raise DomainError('Админ-режим недоступен.')
+async def own_channels(r):
     data=await r.json()
     if type(data['enabled']) is not bool: raise ValueError()
-    await r.app['db'].set_admin_mode(r['user'],data['enabled'])
-    return response({'admin_mode':data['enabled']})
+    await r.app['db'].set_own_channels(r['user'],data['enabled'])
+    return response({'own_channels':data['enabled']})
 
 async def channels(r):
     return response(await pubs(r,await r.app['db'].channels(r['user'])))
@@ -210,7 +208,7 @@ async def candidates(r):
     if ai and since.isdigit():                 # the app is watching a check: answer as soon as something moves
         await ai.changed(int(since),15)
     version=ai.version if ai else 0            # read before the state: a change in between is then never missed
-    rows=await db.candidates(r['user'],cid,await admin_flag(r))
+    rows=await db.candidates(r['user'],cid,await own_flag(r))
     found=await ai.select(own,rows) if ai else {'ready':rows,'unchecked':set(),'checking':0,'more':False,'steps':[],'stage':'queue'}
     ready,unchecked=found.pop('ready'),found.pop('unchecked')
     items=[{**x,'unchecked':x['id'] in unchecked} for x in await pubs(r,ready[:PAGE])]
@@ -221,7 +219,7 @@ async def swipe(r):
     ai=r.app.get('moderator')
     if ai and data['action']=='like':       # cards are filtered, but anybody can call the address directly
         await ai.guard(await r.app['db'].owned(r['user'],int(r.match_info['cid'])),int(data['target']))
-    result=await r.app['db'].swipe(r['user'],int(r.match_info['cid']),int(data['target']),data['action'],await admin_flag(r),
+    result=await r.app['db'].swipe(r['user'],int(r.match_info['cid']),int(data['target']),data['action'],await own_flag(r),
                                    data.get('revive') is True)
     await send_request(r.app['bot'],r.app['db'],result,r.app['config'].public_url+'/?tab=deals')
     return response({'ok':True})
@@ -411,7 +409,7 @@ async def put_autopilot(r):
     return await get_autopilot(r)
 
 async def history(r):
-    rows=await r.app['db'].history(r['user'],int(r.match_info['cid']),await admin_flag(r))
+    rows=await r.app['db'].history(r['user'],int(r.match_info['cid']),await own_flag(r))
     return response(await pubs(r,rows))
 
 async def deals(r):
@@ -447,7 +445,7 @@ async def decision(r):
         at=datetime.fromisoformat(str(data['at']).replace('Z','+00:00'))
         if at.tzinfo is None or at>datetime.now(timezone.utc)+timedelta(days=90): raise ValueError()
     did=int(r.match_info['did'])
-    a,b,accepted,auto,times=await r.app['db'].decide(r['user'],did,data['accept'],await admin_flag(r),at)
+    a,b,accepted,auto,times=await r.app['db'].decide(r['user'],did,data['accept'],await own_flag(r),at)
     await send_decision(r.app['bot'],r.app['db'],did,a,b,accepted,auto,times,postponed=at is not None)
     when=None
     if accepted and not auto: when=when_text(times[b['id']],b['tz'])
@@ -587,7 +585,7 @@ def routes(app):
     app.router.add_get('/',index)
     app.router.add_static('/static/',STATIC)
     app.router.add_get('/api/me',me)
-    app.router.add_post('/api/admin_mode',admin_mode)
+    app.router.add_post('/api/own_channels',own_channels)
     app.router.add_post('/api/prefs',prefs)
     app.router.add_post('/api/channels/{cid}/report',report)
     app.router.add_get('/api/channels',channels)

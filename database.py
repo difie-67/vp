@@ -42,10 +42,11 @@ class Database:
         return await self.pool.fetch('''SELECT c.*,coalesce(a.enabled,false) AS auto_enabled FROM channels c
             LEFT JOIN autopilot a ON a.channel_id=c.id WHERE c.owner_id=$1 AND c.deleted_at IS NULL ORDER BY c.id''',user)
 
-    async def admin_mode(self,user):
+    async def own_channels(self,user):
+        """Does this person want their own channels to be offered to each other (a test with one account)?"""
         return bool(await self.pool.fetchval('SELECT admin_mode FROM user_prefs WHERE user_id=$1',user))
 
-    async def set_admin_mode(self,user,enabled):
+    async def set_own_channels(self,user,enabled):
         await self.pool.execute('''INSERT INTO user_prefs(user_id,admin_mode) VALUES($1,$2)
             ON CONFLICT(user_id) DO UPDATE SET admin_mode=EXCLUDED.admin_mode''',user,enabled)
 
@@ -423,11 +424,13 @@ class Database:
 
     # ---------- reliability: how often a channel kept the partner's post to the end ----------
     async def ratings(self,ids,conn=None):
-        """-> {channel_id: {'ok','broken','score'}} for channels that have hosted something."""
+        """-> {channel_id: {'ok','broken','score'}} for channels that have hosted something of somebody else:
+        swaps between one's own channels would be a free way to a perfect score."""
         if not ids: return {}
-        rows=await (conn or self.pool).fetch('''SELECT target_channel_id AS id,count(*) FILTER (WHERE status='deleted') AS ok,
-              count(*) FILTER (WHERE removed_early_at IS NOT NULL AND NOT excused) AS broken
-            FROM post_queue WHERE target_channel_id=ANY($1::bigint[]) GROUP BY 1''',list(ids))
+        rows=await (conn or self.pool).fetch('''SELECT q.target_channel_id AS id,count(*) FILTER (WHERE q.status='deleted') AS ok,
+              count(*) FILTER (WHERE q.removed_early_at IS NOT NULL AND NOT q.excused) AS broken
+            FROM post_queue q JOIN vp_deals d ON d.id=q.deal_id JOIN channels a ON a.id=d.channel_a_id JOIN channels b ON b.id=d.channel_b_id
+            WHERE q.target_channel_id=ANY($1::bigint[]) AND a.owner_id<>b.owner_id GROUP BY 1''',list(ids))
         return {r['id']:{'ok':r['ok'],'broken':r['broken'],'score':100*r['ok']//(r['ok']+r['broken'])}
                 for r in rows if r['ok']+r['broken']}
 
