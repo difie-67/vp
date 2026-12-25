@@ -188,6 +188,8 @@ class Moderator:
         self.spent={}          # (person, day) -> new checks caused
         self.failed_at=None    # end of the last failed series
         self.warmed=False
+        self.last_search=None  # what the latest search of a person gave the model to do
+        self.probing=None      # a connection test started by an admin
         self.version,self.event=0,asyncio.Event()
 
     def bump(self):
@@ -277,10 +279,12 @@ class Moderator:
                 if k not in known and (tampering(post_text(s)) or tampering(dni_text(d))):
                     await self.db.save_verdict(k,False,'Похоже на попытку управлять проверкой','фильтр',s['id'],d['id']);known[k]=False
         ready,unknown=[],[]
-        limited=False
+        limited,free,refused=False,0,0
         for b in rows:
             checks=need[b['id']]
+            free+=not checks
             if any(known.get(k) is False for k,_,_ in checks):
+                refused+=1
                 continue
             missing=[c for c in checks if c[0] not in known]
             if missing:
@@ -297,12 +301,40 @@ class Moderator:
                 for k,s,d in missing:
                     self.queue.setdefault(k,(post_text(s),dni_text(d),s['id'],d['id']))
                     if urgent: self.urgent.add(k)
+        if urgent:
+            self.last_search={'at':time.time(),'channel':a['title'],'found':len(rows),'free':free,'refused':refused,
+                              'passed':len(ready)-free,'unknown':len(unknown)}
         if asked:
             self.kick(urgent)
         steps=[{'channel':b['title'],'theirs':any(d['id']==a['id'] for _,_,d in m),'mine':any(s['id']==a['id'] for _,s,_ in m)}
                for b,m in asked if any(k in self.current for k,_,_ in m)]
         stage='asking' if steps else 'retry' if self.resting(urgent) else 'queue'
         return {'ready':ready,'checking':len(asked) or limited*len(unknown),'limited':limited and not asked,'more':len(unknown)>len(asked),'steps':steps,'stage':stage}
+
+    async def health(self):
+        """Is the model alive right now? limit / busy / ok / down / idle (nothing asked lately, so nobody knows)."""
+        rows,good,today=await self.db.ai_recent()
+        state,at,until=None,None,None
+        if self.client.paused: state,until='limit',self.client.paused_until
+        elif self.current or (self.probing and not self.probing.done()): state='busy'
+        elif not rows: state='idle'
+        elif any(r['ok'] for r in rows): state='ok'
+        else: state='down' if time.time()-rows[0]['created_at'].timestamp()<3600 else 'idle'
+        if good: at=good['created_at']
+        return {'state':state,'until':until and int(until*1000),'last_ok':at,'model':good and good['model'],
+                'error':rows[0]['note'] if rows and not rows[0]['ok'] else None,'today':today,'search':self.last_search}
+
+    def probe(self):
+        """One tiny question to a live model. Costs a request of the daily quota, so only an admin asks."""
+        if self.probing is None or self.probing.done():
+            self.probing=asyncio.create_task(self._probe())
+
+    async def _probe(self):
+        for _ in range(3):
+            try: return await self.check_dni([])
+            except RateLimited: return
+            except AIError as e: log.warning('AI probe failed: %s',e)
+            except Exception: return log.exception('AI probe crashed')
 
     def resting(self,urgent):
         return self.failed_at is not None and time.monotonic()-self.failed_at<(min(REST*2**max(0,self.streak-1),REST_AUTO) if urgent else REST_AUTO)
@@ -344,7 +376,7 @@ class Moderator:
         for k,post in enumerate((BAD_POST,GOOD_POST)):
             items.append({'n':len(batch)+k,'post':posts.setdefault(post,f'p{len(posts)}'),'dni':rules.setdefault(CONTROL_DNI,f'd{len(rules)}')})
         started,model,answer=time.monotonic(),None,None
-        note=f'проверка {len(batch)} пост(ов)'
+        note=f'проверка {len(batch)} пост(ов)' if batch else 'проверка связи'
         try:
             answer,model=await self.ask(
                 'Для каждого элемента checks реши, попадает ли пост под список dni («что этот канал не рекламирует»): '
@@ -369,7 +401,7 @@ class Moderator:
                 if key in self.queue:
                     await self.db.save_verdict(key,not row['hit'],str(row.get('reason') or '')[:300],model,src,dst)
                     del self.queue[key];got+=1
-        if not got:
+        if batch and not got:
             raise AIError('ответ без вердиктов')
 
     # ---------- admin window ----------

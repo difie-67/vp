@@ -3,7 +3,8 @@ import logging
 import hmac
 from aiohttp import web,ClientSession,ClientTimeout,ClientError
 from aiogram import Bot,Dispatcher
-from aiogram.types import Update,BotCommand
+from aiogram.types import Update,BotCommand,MenuButtonWebApp,WebAppInfo
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.storage.memory import MemoryStorage,SimpleEventIsolation
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from config import Config
@@ -61,6 +62,11 @@ async def startup(app):
     await bot.set_my_commands([BotCommand(command='start',description='Открыть меню'),
           BotCommand(command='add',description='Добавить канал'),BotCommand(command='notify',description='Настроить уведомления'),
           BotCommand(command='cancel',description='Отменить действие')])
+    try:     # the only way into the Mini App from the chat, so it has to be there; one set in BotFather is kept
+        if (await bot.get_chat_menu_button()).type!='web_app':
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text='Приложение',web_app=WebAppInfo(url=config.public_url)))
+    except TelegramAPIError:
+        log.warning('Could not set the menu button')
     await bot.set_webhook(config.public_url+'/webhook',secret_token=config.webhook_secret,
                           allowed_updates=app['dp'].resolve_used_update_types(),max_connections=10)
     app['moderator']=None
@@ -107,6 +113,7 @@ def build(config):
     app['bot']=Bot(config.token)
     dp=Dispatcher(storage=MemoryStorage(),events_isolation=SimpleEventIsolation())
     dp.include_router(router)
+    dp['dispatcher']=dp       # a handler that talks to somebody else than the sender needs their dialogue state
     app['dp']=dp
     app.router.add_get('/health',health)
     app.router.add_post('/webhook',webhook)

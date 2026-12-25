@@ -132,3 +132,12 @@ ALTER TABLE ui_texts ADD COLUMN IF NOT EXISTS entities JSONB;   -- formatting an
 ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS unsent BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE post_queue ADD COLUMN IF NOT EXISTS access_lost_at TIMESTAMPTZ;
+-- Supabase also opens tables to its public web API; the bot is their owner and is not limited by this
+DO $$ DECLARE t text; BEGIN
+ FOREACH t IN ARRAY ARRAY['channels','swipes','vp_deals','post_queue','autopilot','users','user_prefs','banned_users','reports',
+   'ai_verdicts','ai_notes','ai_log','channel_banners','ui_texts'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t::regclass) THEN
+   EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
+  END IF;
+ END LOOP;
+END $$;

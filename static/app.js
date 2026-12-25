@@ -372,7 +372,7 @@ async function load(){
 }
 function updateChrome(){
   const n=S.deals.filter(d=>d.incoming&&d.status==='pending').length,c=$('#count');
-  c.hidden=!n;c.textContent=n;$('#admin-chip').hidden=!S.me.admin_mode;
+  c.hidden=!n;c.textContent=n;$('#admin-chip').hidden=!S.me.admin_mode;document.body.classList.toggle('has-chip',!!S.me.admin_mode);
 }
 async function render(){
   const my=++S.epoch;content.replaceChildren();showError('');
@@ -409,7 +409,8 @@ async function searchScreen(my){
   // nothing is searched (and the AI is not asked) until the person says so: they may have come to edit DNI first
   const go=()=>{S.go=own.id},asked=S.go===own.id;S.go=null;   // one press = one search; coming back to the tab does not start it
   if(!asked)return holder.append(empty('think',tx('search.ready_title'),own.dni_words.length?tx('search.ready_dni'):tx('search.ready_nodni'),
-    btn(tx('search.find'),'lime',()=>{go();render()},true)));
+    h('div',{class:'stack'},btn(tx('search.find'),'lime',()=>{go();render()},true),
+      own.dni_words.length?null:btn(tx('search.set_dni'),'line',()=>openEdit(own.id)))),aiLine(own));
   const wait=searchLoader(()=>my===S.epoch);holder.append(wait.node);
   const seen=new Set(),status=h('div',{class:'checking',hidden:true});content.insertBefore(status,holder);
   let pile=null,left=0,more=false,pulling=false,waiting=false;   // waiting = the AI is really at work and we keep asking
@@ -443,6 +444,13 @@ async function searchScreen(my){
   await pull();
 }
 
+// a clear answer to "is the neural network alive": people see it before a search, admins get details in the panel
+const aiTime=x=>new Date(x).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+function aiLine(own){
+  const a=S.me.ai||{},bad=['limit','down','off'].includes(a.state);
+  if(!bad&&(!own.dni_words.length||!['ok','busy'].includes(a.state)))return '';   // nothing for it to do here, or nobody knows
+  return h('div',{class:'ai-line '+a.state},h('i',{}),h('span',{},tx('search.ai_'+a.state,{time:a.until?aiTime(a.until):''})));
+}
 function policyQuestion(own){
   const ed=policyEditor(own.policy);
   const save=btn(tx('policy.save'),'lime block',()=>run(async()=>{replaceChannel(await api(`/channels/${own.id}/policy`,'PUT',ed.value()));await render()}));
@@ -700,20 +708,45 @@ function rulesFields(c){
   f.policy=policyField(c?.policy);nodes.push(f.policy);
   return {f,nodes};
 }
+const openTg=url=>tg?.openTelegramLink?tg.openTelegramLink(url):window.open(url,'_blank','noopener');
 function addScreen(){
-  const {f,nodes}=rulesFields(null);
+  const my=S.epoch,{f,nodes}=rulesFields(null),[dni,...rest]=nodes;
   const link=input('url',null,{required:true,placeholder:'https://t.me/ваш_канал/123',inputmode:'url'});
-  const bot=S.me.bot?'@'+S.me.bot:'бота';
   const submit=h('button',{type:'submit',class:'btn lime block'},tx('add.submit'));
+  const first=h('div',{class:'pick-step'}),forward=btn(tx('add.forward'),'line block',()=>tg?.close?.());forward.hidden=true;
+  let picked=null,watch=0;
+  const paint=wait=>first.replaceChildren(...(picked?
+    [h('div',{class:'picked'},raw(I.check),picked.title),btn(tx('add.pick_again'),'line sm',pick)]:
+    [btn(wait?tx('add.pick_wait'):tx('add.pick'),'lime block',pick,!wait),h('small',{class:'muted'},tx('add.pick_hint')),
+     h('small',{class:'muted'},tx('add.pick_manual',{bot:S.me.bot?'@'+S.me.bot:'бота'}))]));
+  // the choice goes from Telegram to the bot, so we ask the server until it is there
+  const poll=async(turn,until)=>{
+    while(turn===watch&&my===S.epoch&&Date.now()<until){
+      const res=document.hidden?null:await api('/connect').catch(()=>null);
+      if(turn!==watch||my!==S.epoch)return;
+      if(res?.channel){
+        if(res.channel.id&&S.channels.some(c=>c.id===res.channel.id)){toast(tx('add.known'));return openEdit(res.channel.id)}
+        picked=res.channel;forward.hidden=!tg?.close;paint();if(picked.username)link.placeholder=`https://t.me/${picked.username}/123`;return}
+      await new Promise(r=>setTimeout(r,1500));
+    }
+    if(turn===watch&&my===S.epoch)paint();
+  };
+  const pick=()=>run(async()=>{
+    const res=await api('/connect','POST',{}),turn=++watch;picked=null;forward.hidden=true;paint(true);
+    if(res.button&&tg?.requestChat&&tg.isVersionAtLeast?.('9.6'))
+      tg.requestChat(res.button,ok=>{if(turn!==watch)return;if(ok)poll(turn,Date.now()+30000);else{watch++;paint()}});
+    else{openTg(res.link);poll(turn,Date.now()+180000)}
+  });
+  paint();
   const form=h('form',{class:'fade'},
-    h('div',{class:'steps'},h('div',{},h('b',{},'1'),h('span',{},tx('add.step1',{bot}))),
-      h('div',{},h('b',{},'2'),h('span',{},tx('add.step2'))),
-      h('div',{},h('b',{},'3'),h('span',{},tx('add.step3')))),
-    fieldBlock(tx('add.link'),link,tx('add.link_hint')),...nodes,submit,
+    fieldBlock(tx('add.step_channel'),first),
+    fieldBlock(tx('add.step_post'),h('div',{class:'pick-step'},h('small',{class:'muted'},tx('add.link_help')),link,forward)),
+    dni,h('details',{class:'more-rules'},h('summary',{},tx('add.rules')),h('small',{class:'muted'},tx('add.rules_hint')),h('div',{class:'stack'},rest)),submit,
     btn(tx('form.back'),'line block',()=>{S.view=null;render()}));
+  link.setAttribute('aria-label',tx('add.link'));
   form.onsubmit=ev=>{ev.preventDefault();submit.disabled=true;submit.textContent=tx('add.checking');
-    run(async()=>{try{await api('/channels','POST',{post_link:link.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),policy:f.policy.value()});
-      toast(tx('toast.channel_added'));S.view=null;S.tab='channels';await load()}finally{submit.disabled=false;submit.textContent=tx('add.submit')}})};
+    run(async()=>{try{const made=await api('/channels','POST',{post_link:link.value,dni:f.dni.value,min_subs:Number(f.min.value),duration:f.dur.value(),policy:f.policy.value()});
+      toast(tx('toast.channel_added'));S.view=null;S.tab='search';S.selected=made.id;await load()}finally{submit.disabled=false;submit.textContent=tx('add.submit')}})};
   return h('div',{},heading(tx('add.title'),tx('add.sub')),form);
 }
 const confirmAsk=text=>new Promise(res=>tg?.showConfirm?tg.showConfirm(text,res):res(window.confirm(text)));
@@ -853,6 +886,36 @@ async function textsScreen(my){
   holder.replaceChildren(h('div',{class:'stack'},tabs,find,list,btn('Назад в админ-панель','line block',()=>{S.view={name:'admin'};render()})));
 }
 
+const AI_STATE={ok:'Работает',busy:'Отвечает прямо сейчас',limit:'Лимит исчерпан',down:'Не отвечает',idle:'Давно не спрашивали'};
+function healthBox(first,queued,my){
+  const box=h('div',{});
+  const paint=a=>{
+    const s=a.search,rest=s?s.found-s.free-s.refused-s.passed:0;
+    const lines=[
+      a.state==='limit'?`Бесплатные запросы кончились. Снова заработает в ${time(a.until)}.`:null,
+      a.state==='down'?'Последние запросы закончились ошибкой. Поиск попробует другие модели сам.':null,
+      a.state==='idle'?'Последний час запросов не было, поэтому неизвестно, жива ли она. Нажмите «Проверить связь».':null,
+      a.last_ok?`Последний ответ: ${time(a.last_ok)}, ${a.model}`:'Успешных ответов ещё не было.',
+      a.error?'Последняя ошибка: '+a.error:null,
+      `Запросов сегодня: ${a.today>=60?'60 или больше':a.today}`+(queued?` · ждут проверки: ${queued}`:''),
+      s?`Последний поиск (${time(s.at*1000)}, «${s.channel}»): подошли по подписчикам ${s.found}. `+
+        (s.found&&s.free===s.found?'Нейронку не спрашивали: ни у вас, ни у них не указано, что не рекламируют.':
+         `Без проверки ${s.free} (не указано, что не рекламируют), пропущено нейронкой ${s.passed}, отсеяно ${s.refused}, ещё не проверено ${rest}.`):null];
+    const ask=btn(a.state==='busy'?'Жду ответа…':'Проверить связь','line block',()=>run(async()=>{await api('/admin/ai/probe','POST',{});watch()}));
+    ask.disabled=a.state==='busy';
+    box.replaceChildren(h('div',{class:'ai-box '+a.state},h('div',{class:'state'},h('i',{}),AI_STATE[a.state]),lines.filter(Boolean).map(x=>h('p',{},x)),ask,
+      h('p',{},'Проверка связи тратит один запрос из дневного лимита, при сбоях до трёх.')));
+  };
+  const watch=async()=>{
+    for(let k=0;k<100&&my===S.epoch;k++){
+      const st=await api('/admin/ai').catch(()=>null);if(my!==S.epoch)return;
+      if(st){paint(st.health);if(st.health.state!=='busy')return}
+      await new Promise(r=>setTimeout(r,2500));
+    }
+  };
+  paint(first);if(first.state==='busy')watch();
+  return box;
+}
 const aiChat=[];   // the conversation lives while the app is open; lasting knowledge goes into the memo
 async function aiScreen(my){
   content.append(heading('Нейронка','Объясните модели местные нюансы. Она помнит только то, что сохранено в памятку.'));
@@ -879,7 +942,7 @@ async function aiScreen(my){
   };
   const row=(title,sub,action)=>h('div',{class:'ob-row'},h('div',{},h('b',{},title),h('small',{},sub)),action);
   holder.replaceChildren(h('div',{class:'stack'},
-    h('p',{class:'muted small'},[st.model?'Последней отвечала: '+st.model:'Ещё не отвечала',st.paused?'лимит запросов исчерпан':null,st.error?'последняя ошибка: '+st.error:null].filter(Boolean).join(' · ')),
+    healthBox(st.health,st.queued,my),
     log,form,
     h('div',{},h('div',{class:'cap'},'Памятка'),st.notes.length?st.notes.map(n=>row(n.text,'',btn('Забыть','danger sm',()=>act(()=>api('/admin/ai/notes/'+n.id,'DELETE'),'Правило удалено')))):h('p',{class:'muted small'},'Пока пусто.')),
     h('div',{},h('div',{class:'cap'},'Разбор по постам'+(st.queued?` · в очереди ${st.queued}`:'')),st.verdicts.length?st.verdicts.map(x=>h('div',{class:'verdict'},
@@ -898,5 +961,6 @@ async function aiScreen(my){
 /* ---------- boot ---------- */
 const startTab=new URLSearchParams(location.search).get('tab');
 if(['search','deals','mine','channels'].includes(startTab))S.tab=startTab;
+const startEdit=Number(new URLSearchParams(location.search).get('edit'));if(startEdit){S.tab='channels';S.view={name:'edit',id:startEdit}}
 if(!tg?.initData){content.append(empty('think','Откройте в Telegram','Для доступа к каналам запустите приложение из меню бота.'))}
 else run(load);

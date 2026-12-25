@@ -26,6 +26,14 @@ class Rich(str):
     def __new__(cls,text,entities=()):
         s=super().__new__(cls,text);s.entities=list(entities);return s
 
+def linked(text,url):
+    return Rich(text,[{'type':'text_link','offset':0,'length':u16(text),'url':url}])
+
+def join(parts,sep=', '):
+    """str.join that keeps the formatting."""
+    parts=list(parts)
+    return fill(Rich(sep.join('{p%d}'%i for i in range(len(parts)))),**{'p%d'%i:p for i,p in enumerate(parts)})
+
 def fill(template,**values):
     """Put values into {slots}; formatting of the template and of the values moves along."""
     out,pos,moves,inner='',0,[],[]

@@ -18,7 +18,7 @@ from autopilot import next_slot
 from ai import AIError
 from schedule import when_text
 from texts import BOT,TextEdit,check,current,realign,render,send
-from telegram_service import send_report,send_release,notify_post_edited,notify,drop_channel,ban_user,cancel_and_tell,send_request,send_decision,inspect_channel,parse_post_link,fetch_promo,post_url
+from telegram_service import send_report,send_release,notify_post_edited,notify,drop_channel,ban_user,cancel_and_tell,send_request,send_decision,inspect_channel,chan,pick_channel_button,add_bot_link,parse_post_link,fetch_promo,post_url
 from aiogram.exceptions import TelegramAPIError,TelegramBadRequest,TelegramForbiddenError
 
 log=logging.getLogger(__name__)
@@ -132,7 +132,9 @@ async def api_auth(req,handler):
 
 async def me(r):
     cfg=r.app['config']
-    return response({'id':r['user'],'bot':r.app.get('bot_username'),'admin_available':r['user'] in cfg.admin_ids,
+    ai=r.app.get('moderator')
+    health=await ai.health() if ai else {'state':'off'}
+    return response({'id':r['user'],'ai':{k:health.get(k) for k in ('state','until')},'bot':r.app.get('bot_username'),'admin_available':r['user'] in cfg.admin_ids,
                      'admin_mode':await admin_flag(r),'notify':await r.app['db'].notify_prefs(r['user'])})
 
 async def prefs(r):
@@ -162,6 +164,25 @@ async def admin_mode(r):
 async def channels(r):
     return response(await pubs(r,await r.app['db'].channels(r['user'])))
 
+async def connect_start(r):
+    """The button for Telegram's own channel list inside the Mini App, and a link for apps that do not know it."""
+    heavy(r)
+    await fsm(r).clear()      # an earlier choice must not look like the new one
+    link=add_bot_link(r.app.get('bot_username'))
+    try: ident=(await r.app['bot'].save_prepared_keyboard_button(user_id=r['user'],button=pick_channel_button())).id
+    except TelegramAPIError as e:
+        log.warning('No prepared button: %s',e);ident=None
+    return response({'button':ident,'link':link})
+
+def fsm(r):
+    return r.app['dp'].fsm.get_context(bot=r.app['bot'],chat_id=r['user'],user_id=r['user'])
+
+async def connect_state(r):
+    """Which channel has the person just chosen? (handlers.bot.pick_channel puts it there)"""
+    d=await fsm(r).get_data()
+    known=d.get('chat_id') and d.get('title')
+    return response({'channel':{'title':d['title'],'username':d['username'],'id':d.get('known')} if known else None})
+
 async def create_channel(r):
     d=await r.json()
     tags,dni,minimum,duration=check_rules(d)
@@ -176,6 +197,7 @@ async def create_channel(r):
     cid=await db.register(r['user'],chat.id,chat.title,chat.username,count,tags,dni,minimum,duration,mid,promo=promo)
     if d.get('policy'):
         await db.set_policy(r['user'],cid,*parse_policy(d['policy']))
+    if 'dp' in r.app: await fsm(r).clear()      # the chat is not waiting for this channel's post any more
     return response({'id':cid})
 
 PAGE=30   # cards per answer; the app asks for more when the pile runs low
@@ -206,13 +228,20 @@ async def swipe(r):
 async def admin_ai(r):
     require_admin(r)
     db,ai=r.app['db'],r.app.get('moderator')
-    return response({'enabled':ai is not None,'paused':bool(ai and ai.client.paused),'queued':len(ai.queue) if ai else 0,
+    return response({'enabled':ai is not None,'health':await ai.health() if ai else None,'paused':bool(ai and ai.client.paused),'queued':len(ai.queue) if ai else 0,
         'model':ai and ai.client.last_model,'error':ai and ai.client.last_error,
         'notes':[dict(x) for x in await db.ai_notes()],
         'verdicts':[{'key':x['key'],'allowed':x['allowed'],'post':x['post_title'],'channel':x['dni_title'],'dni':x['dni_words'],
                      'reason':x['reason'],'model':x['model'],'at':x['created_at'],'text':(x['promo_text'] or '')[:600]}
                     for x in await db.verdicts_journal()],
         'log':[dict(x) for x in await db.ai_log()]})
+
+async def admin_ai_probe(r):
+    require_admin(r)
+    ai=r.app.get('moderator')
+    if not ai: raise DomainError('Нейронка не подключена: задайте OPENROUTER_API_KEY.')
+    ai.probe()
+    return response({'ok':True})
 
 async def admin_ai_chat(r):
     require_admin(r)
@@ -490,7 +519,7 @@ async def admin_delete_channel(r):
     ch=await db.pool.fetchrow('SELECT * FROM channels WHERE id=$1 AND deleted_at IS NULL',int(r.match_info['cid']))
     if not ch: raise DomainError('Визитка не найдена.')
     await drop_channel(r.app['bot'],db,ch['id'])
-    await notify(r.app['bot'],ch['owner_id'],await render(db,'b_req.admin_removed',channel=ch['title']))
+    await notify(r.app['bot'],ch['owner_id'],await render(db,'b_req.admin_removed',channel=chan(ch)))
     return response({'ok':True})
 
 async def admin_ban(r):
@@ -559,6 +588,8 @@ def routes(app):
     app.router.add_post('/api/channels/{cid}/report',report)
     app.router.add_get('/api/channels',channels)
     app.router.add_post('/api/channels',create_channel)
+    app.router.add_post('/api/connect',connect_start)
+    app.router.add_get('/api/connect',connect_state)
     app.router.add_get('/api/channels/{cid}/candidates',candidates)
     app.router.add_get('/api/channels/{cid}/photo',photo)
     app.router.add_get('/api/channels/{cid}/history',history)
@@ -573,6 +604,7 @@ def routes(app):
     app.router.add_post('/api/admin/ban',admin_ban)
     app.router.add_get('/api/admin/ai',admin_ai)
     app.router.add_post('/api/admin/ai/chat',admin_ai_chat)
+    app.router.add_post('/api/admin/ai/probe',admin_ai_probe)
     app.router.add_post('/api/admin/ai/notes',admin_ai_note)
     app.router.add_delete('/api/admin/ai/notes/{id}',admin_ai_forget)
     app.router.add_post('/api/admin/ai/allow',admin_ai_allow)
