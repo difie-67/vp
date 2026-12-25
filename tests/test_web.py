@@ -59,8 +59,8 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call(42,'GET',f'/channels/{a}/candidates'))[1]['items'],[])
         self.assertEqual((await self.call(42,'POST',f'/channels/{a}/swipe',{'target':b,'action':'like'}))[0],409)
         # admin mode on
-        st,me=await self.call(42,'GET','/me');self.assertEqual((me['admin_available'],me['admin_mode'],me['bot']),(True,False,'vpbot'))
-        self.assertEqual((await self.call(42,'POST','/admin_mode',{'enabled':True}))[0],200)
+        st,me=await self.call(42,'GET','/me');self.assertEqual((me['admin_available'],me['own_channels'],me['bot']),(True,False,'vpbot'))
+        self.assertEqual((await self.call(42,'POST','/own_channels',{'enabled':True}))[0],200)
         st,cands=await self.call(42,'GET',f'/channels/{a}/candidates')
         cands=cands['items'];self.assertEqual([c['id'] for c in cands],[b]);self.assertTrue(cands[0]['own'])
         self.assertEqual((await self.call(42,'POST',f'/channels/{a}/swipe',{'target':b,'action':'like'}))[0],200)
@@ -73,9 +73,18 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call(42,'GET','/deals'))[1][0]['status'],'approved')
         st,pic=await self.call(42,'GET',f'/channels/{a}/photo');self.assertEqual(pic,b'\xff\xd8\xffJPEGDATA')
 
-    async def test_admin_mode_forbidden_for_others(self):
-        self.assertEqual((await self.call(7,'POST','/admin_mode',{'enabled':True}))[0],409)
-        self.assertFalse((await self.call(7,'GET','/me'))[1]['admin_available'])
+    async def test_anybody_may_test_on_own_channels(self):
+        a,b=[(await self.call(7,'POST','/channels',{**self.rules,'post_link':f'https://t.me/{x}/5'}))[1]['id'] for x in ('alpha','beta')]
+        found=lambda:self.call(7,'GET',f'/channels/{a}/candidates')
+        self.assertEqual((await found())[1]['items'],[])
+        self.assertEqual((await self.call(7,'POST','/own_channels',{'enabled':True}))[0],200)
+        me=(await self.call(7,'GET','/me'))[1];self.assertEqual((me['own_channels'],me['admin_available'],me['ai']),(True,False,None))
+        self.assertEqual((await self.call(7,'GET','/admin/overview'))[0],409)                       # nothing of an admin comes with it
+        self.assertEqual([x['id'] for x in (await found())[1]['items']],[b])
+        self.assertEqual((await self.call(7,'POST',f'/channels/{a}/swipe',{'target':b,'action':'like'}))[0],200)
+        did=(await self.call(7,'GET','/deals'))[1][0]['id'];self.assertEqual((await self.call(7,'POST',f'/deals/{did}/decision',{'accept':True}))[0],200)
+        await self.db.pool.execute("UPDATE post_queue SET status='deleted'");self.assertEqual(await self.db.ratings([a,b]),{})
+        await self.db.pool.execute('UPDATE channels SET owner_id=8 WHERE id=$1',b);self.assertEqual(len(await self.db.ratings([a,b])),2)
 
     async def test_bad_link_and_foreign_owner(self):
         self.assertEqual((await self.call(42,'POST','/channels',{**self.rules,'post_link':'nope'}))[0],409)
@@ -118,7 +127,7 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bad[0],400)
         st,ch=await self.call(42,'PUT',f'/channels/{a}/policy',{'mode':'asap','days':[1],'from':'10:00','to':'12:00','tz':'Europe/Moscow'})
         self.assertEqual((st,ch['policy']['set'],ch['tz'] if 'tz' in ch else 'Europe/Moscow'),(200,True,'Europe/Moscow'))
-        await self.call(42,'POST','/admin_mode',{'enabled':True})
+        await self.call(42,'POST','/own_channels',{'enabled':True})
         await self.call(42,'POST',f'/channels/{a}/swipe',{'target':b,'action':'like'})
         did=(await self.call(42,'GET','/deals'))[1][0]['id']
         self.assertEqual((await self.call(42,'POST',f'/deals/{did}/decision',{'accept':True,'at':'2020-01-01T00:00:00Z'}))[0],409)   # past
@@ -157,7 +166,7 @@ class Api(unittest.IsolatedAsyncioTestCase):
         await self.call(42,'POST','/channels',{**self.rules,'post_link':'https://t.me/alpha/5'})
         await self.call(7,'POST','/channels',{**self.rules,'post_link':'https://t.me/beta/6'})
         a=(await self.call(42,'GET','/channels'))[1][0]['id'];b=(await self.call(7,'GET','/channels'))[1][0]['id']
-        await self.call(42,'POST','/admin_mode',{'enabled':False})
+        await self.call(42,'POST','/own_channels',{'enabled':False})
         st,c=await self.call(42,'GET',f'/channels/{a}/candidates');c=c['items'];self.assertEqual([x['id'] for x in c],[b])
         self.assertIsNone(c[0]['admin'])                                    # hidden by default
         await self.call(7,'PUT',f'/channels/{b}',{**self.rules,'interval':15,'active':True,'show_owner':True})

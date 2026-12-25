@@ -78,7 +78,7 @@ async def startup(app):
     scheduler.add_job(worker.watch,'interval',seconds=120,max_instances=1,coalesce=True)
     scheduler.add_job(worker.expire,'interval',minutes=10,max_instances=1,coalesce=True)
     scheduler.add_job(worker.refresh,'interval',minutes=10,max_instances=1,coalesce=True)
-    app['autopilot']=Autopilot(db,bot,config.public_url+'/?tab=deals',config.admin_ids,app['moderator'])
+    app['autopilot']=Autopilot(db,bot,config.public_url+'/?tab=deals',app['moderator'])
     scheduler.add_job(app['autopilot'].tick,'interval',seconds=90,max_instances=1,coalesce=True)
     if config.keep_awake:   # every 5 minutes: two pings may fail in a row and the service still stays up
         scheduler.add_job(keep_awake,'interval',args=[config.public_url],minutes=5,max_instances=1,coalesce=True,misfire_grace_time=60)

@@ -98,9 +98,9 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         await self.db.decide(10,d['id'],True,True)
         self.assertEqual(await self.db.pool.fetchval('SELECT count(*) FROM post_queue'),2)
     async def test_admin_pref_and_promo(self):
-        self.assertFalse(await self.db.admin_mode(10))
-        await self.db.set_admin_mode(10,True)
-        self.assertTrue(await self.db.admin_mode(10))
+        self.assertFalse(await self.db.own_channels(10))
+        await self.db.set_own_channels(10,True)
+        self.assertTrue(await self.db.own_channels(10))
         await self.db.set_promo(10,self.a,77,{'text':'hi','media':'photo','photo_id':'f'})
         row=await self.db.pool.fetchrow('SELECT * FROM channels WHERE id=$1',self.a)
         self.assertEqual((row['promo_post_message_id'],row['promo_text'],row['promo_photo_id']),(77,'hi','f'))

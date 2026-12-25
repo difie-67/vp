@@ -372,7 +372,7 @@ async function load(){
 }
 function updateChrome(){
   const n=S.deals.filter(d=>d.incoming&&d.status==='pending').length,c=$('#count');
-  c.hidden=!n;c.textContent=n;$('#admin-chip').hidden=!S.me.admin_mode;document.body.classList.toggle('has-chip',!!S.me.admin_mode);
+  c.hidden=!n;c.textContent=n;$('#own-chip').hidden=!S.me.own_channels;document.body.classList.toggle('has-chip',!!S.me.own_channels);
 }
 async function render(){
   const my=++S.epoch;content.replaceChildren();showError('');
@@ -671,7 +671,8 @@ function channelsScreen(){
     footer:btn(tx('channels.edit'),'line block',()=>openEdit(c.id))}));
   list.append(h('button',{class:'add-tile',onclick:openAdd},raw(I.plus),tx('search.add'),h('small',{},tx('channels.add_hint'))));
   list.append(btn(tx('notify.title'),'line block',()=>{S.view={name:'notify'};render()}));
-  if(S.me.admin_available)list.append(adminBox(),btn('Админ-панель: все визитки и пользователи','line block',()=>{S.view={name:'admin'};render()}));
+  if(S.channels.length>1||S.me.own_channels)list.append(ownBox());      // one channel has nobody to meet
+  if(S.me.admin_available)list.append(btn('Админ-панель: все визитки и пользователи','line block',()=>{S.view={name:'admin'};render()}));
   return [...out,list];
 }
 const NOTIFY=['requests','decisions','posts','cancels','problems','autopilot','edits'];
@@ -684,11 +685,11 @@ function notifyScreen(){
         sw.classList.toggle('on',S.me.notify[k]);sw.setAttribute('aria-checked',String(S.me.notify[k]))})}}));
   }),btn(tx('form.back'),'line block',()=>{S.view=null;render()})));
 }
-function adminBox(){
-  const on=!!S.me.admin_mode;
-  return h('div',{class:'admin-box'},h('div',{},h('b',{},'Админ-режим'),h('small',{},'Не фильтровать каналы по владельцу: ваши собственные каналы матчатся друг с другом — для проверки механики одним аккаунтом.')),
-    h('button',{class:'switch'+(on?' on':''),role:'switch','aria-checked':String(on),'aria-label':'Админ-режим',onclick:()=>run(async()=>{
-      await api('/admin_mode','POST',{enabled:!on});toast(!on?'Админ-режим включён':'Админ-режим выключен');await load()})}));
+function ownBox(){
+  const on=!!S.me.own_channels;
+  return h('div',{class:'admin-box'},h('div',{},h('b',{},tx('channels.own')),h('small',{},tx('channels.own_hint'))),
+    h('button',{class:'switch'+(on?' on':''),role:'switch','aria-checked':String(on),'aria-label':tx('channels.own'),onclick:()=>run(async()=>{
+      await api('/own_channels','POST',{enabled:!on});toast(!on?tx('toast.own_on'):tx('toast.own_off'));await load()})}));
 }
 const openAdd=()=>{S.view={name:'add'};render()};
 const openEdit=id=>{S.view={name:'edit',id};render()};

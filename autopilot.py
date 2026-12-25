@@ -29,8 +29,8 @@ def slot_text(slot,tz):
     return f"{DAYS[l.weekday()]}, {l:%d.%m} в {l:%H:%M}"
 
 class Autopilot:
-    def __init__(self,db,bot,app_url=None,admin_ids=frozenset(),moderator=None):
-        self.db,self.bot,self.app_url,self.admin_ids,self.moderator=db,bot,app_url,admin_ids,moderator
+    def __init__(self,db,bot,app_url=None,moderator=None):
+        self.db,self.bot,self.app_url,self.moderator=db,bot,app_url,moderator
         self.lock=asyncio.Lock()
 
     async def tick(self,channel_id=None):
@@ -72,17 +72,17 @@ class Autopilot:
         if need<=0:
             return
         owner=ap['owner_id']
-        admin=owner in self.admin_ids and await db.admin_mode(owner)
+        own=await db.own_channels(owner)
         planned=(slot_text(slot,ap['tz']),ap['tz']) if slot else None
         try:
-            found=await db.candidates(owner,cid,admin)
+            found=await db.candidates(owner,cid,own)
         except DomainError:
             return
         if self.moderator and found:                # only candidates the AI has already cleared
             found,_=await self.moderator.filter(await db.owned(owner,cid),found,enough=need,urgent=False)
         for b in found[:need]:
             try:
-                result=await db.swipe(owner,cid,b['id'],'like',admin,auto=True)
+                result=await db.swipe(owner,cid,b['id'],'like',own,auto=True)
             except DomainError:
                 continue
             await send_request(self.bot,db,result,self.app_url,planned)
