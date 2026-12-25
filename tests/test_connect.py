@@ -166,5 +166,37 @@ class Move(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError): await move(DB,target,quiet)
         self.assertEqual(await db.pool.fetchval('SELECT count(*) FROM channels'),2);await db.pool.close()
 
+@unittest.skipUnless(DB,'set TEST_DATABASE_URL to a disposable database')
+class Backup(unittest.IsolatedAsyncioTestCase):
+    async def test_save_and_restore(self):
+        import shutil,tempfile
+        from backup import TABLES as ALL,filled,load,restore,save
+        db=await Database.connect(DB);run=db.pool.execute;await run(f'TRUNCATE {TABLES} RESTART IDENTITY CASCADE')
+        tmp=tempfile.mkdtemp();self.addCleanup(shutil.rmtree,tmp,True)
+        a=await db.register(1,-1,'А\n\t\\N "кот" 🐈','a',10,['т,1'],['x'],0,24,1,promo={'text':'т\\n\r\n','entities':[{'type':'bold','offset':0,'length':1}]})
+        b=await db.register(2,-2,'Б',None,10,[],[],0,24,2);await db.set_banner(1,a,b'\x89PNG\n\x00','image/png')
+        d,_,_=await db.swipe(1,a,b,'like');await db.decide(2,d['id'],True);await db.set_ui_text(1,'k','v',[{'type':'bold'}]);await db.touch_user(1,'n')
+        async def dump(): return {t:sorted(map(str,await db.pool.fetch(f'SELECT * FROM {t}'))) for t in ALL}
+        was=await dump();path,rows=await save(DB,tmp)
+        self.assertEqual((rows['channels'],rows['post_queue'],await dump()),(2,2,was));self.assertEqual([x.name for x in Path(tmp).iterdir()],[path.name])
+        c=await db.register(3,-3,'В','c',10,[],[],0,24,1);await run("UPDATE channels SET title='испорчено'");spoiled=await dump()
+        with self.assertRaises(RuntimeError): await restore(DB,path)
+        self.assertEqual(await dump(),spoiled)
+        # a row the database refuses: nothing changes
+        import json,zipfile
+        m,data=load(path);bad=Path(tmp)/'bad.zip'
+        with zipfile.ZipFile(bad,'w') as z:
+            z.writestr('manifest.json',json.dumps(m))
+            for t,x in data.items(): z.writestr(t+'.copy',x.replace(b'approved',b'nonsense') if t=='vp_deals' else x)
+        import asyncpg
+        with self.assertRaises(asyncpg.PostgresError): await restore(DB,bad,True)
+        self.assertEqual(await dump(),spoiled)
+        cut=Path(tmp)/'cut.zip';cut.write_bytes(path.read_bytes()[:-40])
+        with self.assertRaises(RuntimeError): await restore(DB,cut,True)
+        await restore(DB,path,True);self.assertEqual(await dump(),was);self.assertEqual((await filled(DB))['channels'],2)
+        self.assertGreater(await db.register(3,-3,'В','c',10,[],[],0,24,1),c)
+        await run('DROP DATABASE IF EXISTS vp_restored');await run('CREATE DATABASE vp_restored')
+        target=DB.rsplit('/',1)[0]+'/vp_restored';await restore(target,path);self.assertEqual((await filled(target))['vp_deals'],1);await db.pool.close()
+
 for name in [n for n in dir(WebCase) if n.startswith('test_')]: setattr(Connect,name,None)
 del WebCase
