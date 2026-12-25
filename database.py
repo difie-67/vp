@@ -255,8 +255,8 @@ class Database:
             if at is not None and b['accept_mode']=='window':
                 raise DomainError('У канала включены разрешённые дни — публикация и так выйдет в ближайшее окно.')
             await c.execute("UPDATE vp_deals SET status='approved',decided_at=now(),postpone_until=$2 WHERE id=$1",did,at)
-            slot=d['auto'] and await c.fetchrow('SELECT next_run FROM autopilot WHERE channel_id=$1 AND enabled',a['id'])
-            if slot:                 # the autopilot was switched off meanwhile -> an ordinary deal, nobody would release it
+            slot=d['auto'] and await c.fetchrow('SELECT next_run FROM autopilot WHERE channel_id=$1 AND enabled AND mode=$2',a['id'],'slots')
+            if slot:                 # no schedule or switched off meanwhile -> an ordinary deal, nobody would release it
                 return a,b,True,True,{'slot':slot['next_run']}
             times=await self.queue_pair(c,did,a,b,at or now,{b['id']:at} if at else None)
             return a,b,True,False,times
@@ -265,12 +265,21 @@ class Database:
     async def autopilot(self,cid):
         return await self.pool.fetchrow('SELECT * FROM autopilot WHERE channel_id=$1',cid)
 
-    async def save_autopilot(self,user,cid,enabled,weekdays,at,tz,quota,gap,next_run):
+    async def save_autopilot(self,user,cid,enabled,weekdays,at,tz,quota,gap,next_run,mode='slots',no_limit=False):
+        """started_at = since when partners count towards the target of the mode without a schedule."""
         await self.owned(user,cid)
-        await self.pool.execute('''INSERT INTO autopilot(channel_id,enabled,weekdays,at_time,tz,quota,gap_minutes,next_run)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(channel_id) DO UPDATE SET enabled=EXCLUDED.enabled,
+        await self.pool.execute('''INSERT INTO autopilot(channel_id,enabled,weekdays,at_time,tz,quota,gap_minutes,next_run,mode,no_limit,started_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()) ON CONFLICT(channel_id) DO UPDATE SET enabled=EXCLUDED.enabled,
             weekdays=EXCLUDED.weekdays,at_time=EXCLUDED.at_time,tz=EXCLUDED.tz,quota=EXCLUDED.quota,
-            gap_minutes=EXCLUDED.gap_minutes,next_run=EXCLUDED.next_run''',cid,enabled,weekdays,at,tz,quota,gap,next_run)
+            gap_minutes=EXCLUDED.gap_minutes,next_run=EXCLUDED.next_run,mode=EXCLUDED.mode,no_limit=EXCLUDED.no_limit,
+            started_at=CASE WHEN autopilot.enabled AND EXCLUDED.enabled AND autopilot.mode=EXCLUDED.mode AND autopilot.no_limit=EXCLUDED.no_limit
+              THEN autopilot.started_at ELSE now() END''',cid,enabled,weekdays,at,tz,quota,gap,next_run,mode,no_limit)
+
+    async def auto_progress(self,ap):
+        """-> (partners who accepted since the start, requests without an answer). A swap that fell through does not count."""
+        return tuple(await self.pool.fetchrow('''SELECT count(*) FILTER (WHERE status<>'pending'),count(*) FILTER (WHERE status='pending')
+            FROM vp_deals WHERE auto AND channel_a_id=$1 AND (status='pending' OR (status IN ('approved','completed')
+              AND decided_at>=$2))''',ap['channel_id'],ap['started_at']))
 
     async def auto_deals(self,cid):
         """Autopilot deals of a channel still in play: waiting for an answer or accepted and waiting for the slot."""

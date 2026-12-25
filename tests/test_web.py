@@ -103,6 +103,9 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call(42,'PUT',f'/channels/{cid}/autopilot',{**body,'tz':'Mars/Base'}))[0],400)
         self.assertEqual((await self.call(42,'PUT',f'/channels/{cid}/autopilot',{**body,'weekdays':[]}))[0],400)
         self.assertEqual((await self.call(7,'GET',f'/channels/{cid}/autopilot'))[0],409)
+        st,ap=await self.call(42,'PUT',f'/channels/{cid}/autopilot',{**body,'mode':'now','no_limit':True})
+        self.assertEqual((st,ap['mode'],ap['no_limit'],ap['next_run'],ap['taken']),(200,'now',True,None,0))
+        for bad in ({'mode':'x'},{'no_limit':1}): self.assertEqual((await self.call(42,'PUT',f'/channels/{cid}/autopilot',{**body,**bad}))[0],400)
 
     async def test_postpone_and_policy_api(self):
         from datetime import datetime,timedelta,timezone

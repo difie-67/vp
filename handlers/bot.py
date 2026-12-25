@@ -247,13 +247,15 @@ async def my_channels(m:Message,state:FSMContext,db:Database,config:Config):
 async def show_candidate(m,user,cid,db,admin=False,ai=None):
     try: rows=await db.candidates(user,cid,admin)
     except DomainError as e: return await m.answer(str(e))
-    checking=0
+    checking,unchecked=0,()
     if ai and rows:
-        rows,checking=await ai.filter(await db.owned(user,cid),rows)
+        found=await ai.select(await db.owned(user,cid),rows)
+        rows,checking,unchecked=found['ready'],found['checking'],found['unchecked']
     if not rows and checking: return await say(m,db,'b_find.checking',n=checking)
     if not rows: return await say(m,db,'b_find.empty')
     b=rows[0]
     text=await card(db,b)
+    if b['id'] in unchecked: text=fill(Rich('{note}\n\n{card}'),note=await render(db,'b_find.unchecked'),card=text)
     markup=keyboard(
         [('❤️ Предложить ВП',f"swipe:{cid}:{b['id']}:like")],
         [('👎 Пропустить',f"swipe:{cid}:{b['id']}:dislike"),('🚫 В ЧС',f"swipe:{cid}:{b['id']}:ban")],

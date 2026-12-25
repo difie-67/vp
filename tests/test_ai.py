@@ -73,12 +73,37 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         await self.db.set_verdict(dni[0]['key'],True)
         self.assertEqual(len((await self.ai.filter(me,rows))[0]),2)
 
-    async def test_model_down_withholds(self):
-        a=await self.add(1,'A','x',['ставки']);await self.add(2,'B','y')
-        self.model.fail=AIError('down')
+    async def test_model_down_shows_people_everything_marked(self):
+        from database import DomainError
+        a=await self.add(1,'A','x',['ставки']);b=await self.add(2,'B','y');bad=await self.add(3,'C','slot')
         me=await self.db.owned(1,a);rows=await self.db.candidates(1,a)
-        await self.ai.filter(me,rows);await self.ai.task
-        self.assertEqual((await self.ai.filter(me,rows))[0],[])
+        await self.ai.filter(me,[r for r in rows if r['id']==bad]);await self.ai.task                # C is refused while all is well
+        self.model.fail=AIError('down')
+        self.assertEqual((await self.ai.select(me,rows))['ready'],[])                                # the model has a chance first
+        with self.assertRaises(DomainError): await self.ai.guard(me,b)
+        await self.ai.task
+        got=await self.ai.select(me,rows)
+        self.assertEqual(([x['id'] for x in got['ready']],got['unchecked'],got['checking']),([b],{b},0))
+        self.assertEqual((await self.ai.filter(me,rows,urgent=False))[0],[])                         # the autopilot waits
+        self.model.fail=None;self.ai.failed_at=None;self.ai.streak=0
+        await self.ai.guard(me,b)                                                                    # came back meanwhile: the shown card still works
+        with self.assertRaises(DomainError): await self.ai.guard(me,bad)
+        await self.db.pool.execute("UPDATE channels SET promo_text='новый' WHERE id=$1",b)
+        with self.assertRaises(DomainError): await self.ai.guard(me,b)                               # but not with another post
+    async def test_limit_or_silence_does_not_keep_people_waiting(self):
+        import asyncio,time
+        a=await self.add(1,'A','x',['ставки']);b=await self.add(2,'B','y')
+        me=await self.db.owned(1,a);rows=await self.db.candidates(1,a);gate=asyncio.Event();answer=self.model.chat
+        async def slow(messages,max_tokens=0): await gate.wait();return await answer(messages)
+        self.model.chat=slow
+        self.assertEqual((await self.ai.select(me,rows))['checking'],1);await asyncio.sleep(0.05)
+        self.assertEqual((await self.ai.select(me,rows))['ready'],[])
+        self.ai.asking_since=time.monotonic()-61
+        self.assertEqual((await self.ai.select(me,rows))['unchecked'],{b})
+        gate.set();await self.ai.task
+        got=await self.ai.select(me,rows);self.assertEqual((len(got['ready']),got['unchecked']),(1,set()))
+        await self.db.clear_verdicts();self.model.paused=True;self.model.chat=answer
+        self.assertEqual((await self.ai.select(me,rows))['unchecked'],{b})
 
     async def test_memo_rechecks_rejected(self):
         a=await self.add(1,'A','x',['ставки']);await self.add(2,'B','slot')
@@ -103,7 +128,8 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         self.model.chat=chat
         me=await self.db.owned(1,a);rows=await self.db.candidates(1,a)
         await self.ai.filter(me,rows);await self.ai.task
-        self.assertEqual((await self.ai.filter(me,rows))[0],[])            # it passed the casino control
+        self.assertEqual(len((await self.ai.select(me,rows))['unchecked']),1)   # it passed the casino control
+        self.assertEqual(await self.db.verdicts_journal(),[])
         self.assertIn('lazy',self.model.penalized)
 
     async def crowd(self,n,owner=100):
@@ -180,7 +206,7 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         await self.ai.filter(me,rows);await self.ai.task
         self.assertEqual(len(self.model.calls),4)
         found=await self.ai.select(me,rows);await self.ai.task
-        self.assertEqual((found['stage'],len(self.model.calls)),('retry',4))   # no new attempts right away
+        self.assertEqual((len(found['unchecked']),len(self.model.calls)),(1,4))   # no new attempts right away
         self.model.fail=None;self.ai.failed_at-=61
         await self.ai.filter(me,rows,urgent=False);await self.ai.task
         self.assertEqual(len(self.model.calls),4)                              # the autopilot rests longer

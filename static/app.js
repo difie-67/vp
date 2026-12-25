@@ -69,7 +69,7 @@ function searchLoader(alive){
   const timer=setInterval(()=>{if(!alive())return clearInterval(timer);if(node.isConnected)next()},2600);
   const node=h('div',{class:'empty loader'},bagel(),title,count,line);
   return {node,set(res){
-    title.textContent=tx(res.stage==='asking'?'search.ai_title':res.stage==='retry'?'search.ai_retry':Date.now()-born<4000?'search.loading_title':'search.ai_queue');
+    title.textContent=tx(res.stage==='asking'?'search.ai_title':Date.now()-born<4000?'search.loading_title':'search.ai_queue');
     const same=res.steps.map(s=>s.channel).join('|')===steps.map(s=>s.channel).join('|');
     if(!same){steps=res.steps;at=0;if(steps.length)next()}
   }};
@@ -416,10 +416,9 @@ async function searchScreen(my){
   let pile=null,left=0,more=false,pulling=false,waiting=false;   // waiting = the AI is really at work and we keep asking
   const LOW=5;                                                   // cards left when the next portion is requested
   const nothing=()=>waiting||pulling||more?wait.node:
-    left?empty('think',tx('search.later_title'),tx('search.later_text'),btn(tx('search.refresh'),'line',()=>{go();run(load)})):
     empty('smug',tx('search.done_title'),tx('search.done_text'),btn(tx('search.refresh'),'line',()=>{go();run(load)}));
   const make=rows=>deck({
-    items:rows,render:c=>businessCard(c,{cls:'swipe'}),
+    items:rows,render:c=>businessCard(c,{cls:'swipe',badge:c.unchecked&&tx('search.badge_unchecked')}),
     labels:{right:tx('swipe.yes'),left:tx('swipe.no')},hint:tx('swipe.hint'),
     actions:[{id:'dislike',dir:'left',label:tx('swipe.no'),icon:I.close,cls:'no'},{id:'ban',dir:'left',aux:true,label:tx('swipe.ban'),icon:I.ban,cls:'sm ban',confirm:tx('ask.ban')},{id:'like',dir:'right',label:tx('swipe.like'),icon:I.heart,cls:'big'}],
     empty:nothing,
@@ -431,9 +430,9 @@ async function searchScreen(my){
     try{
       const [res]=await Promise.all([api(`/channels/${own.id}/candidates`+(since==null?'':'?since='+since)),pile?null:new Promise(r=>setTimeout(r,700))]);if(my!==S.epoch)return;   // a loader that only blinks looks like a glitch
       const fresh=res.items.filter(c=>!seen.has(c.id));fresh.forEach(c=>seen.add(c.id));
-      pulling=false;left=res.checking;waiting=left>0&&!res.paused;more=res.more&&!res.paused&&(waiting||fresh.length>0);
+      pulling=false;left=res.checking;waiting=left>0;more=res.more&&(waiting||fresh.length>0);
       if(waiting)wait.set(res);
-      status.hidden=!left||!fresh.length&&!pile?.left();status.textContent=res.paused?tx('search.limit',{n:left}):tx('search.checking',{n:left});
+      status.hidden=!left&&!res.unchecked||!fresh.length&&!pile?.left();status.textContent=res.unchecked?tx('search.unchecked'):tx('search.checking',{n:left});
       if(!pile){pile=make(fresh);holder.replaceChildren(pile)}
       else if(fresh.length)pile.add(fresh);
       else if(!pile.left())pile.repaint();
@@ -473,7 +472,7 @@ async function autoScreen(own,my){
   let ap;try{ap=await api(`/channels/${own.id}/autopilot`)}catch(err){holder.replaceChildren();return showError(err.message)}
   if(my!==S.epoch)return;
   const tz=ap.tz||Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/Moscow';
-  let days=new Set(ap.weekdays),enabled=ap.enabled;
+  let days=new Set(ap.weekdays),enabled=ap.enabled,mode=ap.mode,limited=!ap.no_limit;
   const dayRow=h('div',{class:'days'});
   const paintDays=()=>dayRow.replaceChildren(...DAYS.map((d,i)=>h('button',{type:'button',class:'pick'+(days.has(i)?' on':''),onclick:()=>{days.has(i)?days.delete(i):days.add(i);paintDays()}},d)));
   paintDays();
@@ -481,29 +480,35 @@ async function autoScreen(own,my){
   const quota=input('number',ap.quota,{min:1,max:50,step:1,inputmode:'numeric',required:true});
   const gap=input('number',ap.gap,{min:1,max:1440,step:1,inputmode:'numeric',required:true});
   const save=async on=>{
-    if(!days.size)throw Error('Выберите хотя бы один день.');
-    await api(`/channels/${own.id}/autopilot`,'PUT',{enabled:on,weekdays:[...days],time:time.value,tz:ap.tz||tz,quota:Number(quota.value),gap:Number(gap.value)});
+    if(mode==='slots'&&!days.size)throw Error('Выберите хотя бы один день.');
+    await api(`/channels/${own.id}/autopilot`,'PUT',{enabled:on,mode,no_limit:!limited,weekdays:days.size?[...days]:ap.weekdays,time:time.value||ap.time,tz:ap.tz||tz,
+      quota:Number(quota.value)||ap.quota,gap:Number(gap.value)||ap.gap});
     own.auto=on;S.searchMode[own.id]='auto';toast(on?tx('toast.auto_on'):tx('toast.saved'));await render();
   };
   const sw=h('button',{type:'button',class:'switch'+(enabled?' on':''),role:'switch','aria-checked':String(enabled),'aria-label':tx('auto.title'),
     onclick:()=>run(()=>save(!enabled))});
-  const ready=ap.ready.length,pct=Math.min(100,Math.round(ready/ap.quota*100));
+  const now=ap.mode==='now',endless=now&&ap.no_limit,ready=now?ap.taken:ap.ready.length,pct=Math.min(100,Math.round(ready/ap.quota*100));
   const status=h('div',{class:'auto-status'},
     h('div',{class:'auto-head'},h('div',{},h('h2',{},tx('auto.title')),h('small',{},enabled?tx('auto.on'):tx('auto.off'))),sw),
-    enabled&&h('div',{class:'slot'},h('span',{class:'cap'},tx('auto.slot')),h('b',{},slotText(ap.next_run))),
-    h('div',{class:'meter'},h('i',{style:`width:${pct}%`})),
-    h('div',{class:'meter-text'},h('span',{},tx('auto.ready_n',{n:ready,quota:ap.quota})),h('span',{},tx('auto.waiting_n',{n:ap.waiting.length}))));
-  const form=h('form',{class:'auto-form'},
-    fieldBlock(tx('auto.days'),dayRow,tx('auto.days_hint')),
-    fieldBlock(tx('auto.time'),time),fieldBlock(tx('auto.quota'),quota,tx('auto.quota_hint')),
-    fieldBlock(tx('auto.gap'),gap,tx('auto.gap_hint')),
-    h('small',{class:'muted tz'},tx('auto.tz',{zone:ap.tz||tz})),
-    h('button',{type:'submit',class:'btn lime block'},enabled?tx('auto.save'):tx('auto.enable')));
+    enabled&&h('div',{class:'slot'},h('span',{class:'cap'},tx(now?'auto.now_title':'auto.slot')),h('b',{},now?tx('auto.now_when'):slotText(ap.next_run))),
+    endless?null:h('div',{class:'meter'},h('i',{style:`width:${pct}%`})),
+    h('div',{class:'meter-text'},h('span',{},endless?tx('auto.taken_all',{n:ready}):tx(now?'auto.taken_n':'auto.ready_n',{n:ready,quota:ap.quota})),h('span',{},tx('auto.waiting_n',{n:ap.waiting.length}))));
+  const form=h('form',{class:'auto-form'}),how=h('details',{class:'how'});
+  const paint=()=>{
+    const free=mode==='now',submit=h('button',{type:'submit',class:'btn lime block'},!enabled?tx('auto.enable'):free?tx('auto.save_now'):tx('auto.save'));
+    const kind=seg([['slots',tx('auto.mode_slots')],['now',tx('auto.mode_now')]],mode,m=>{mode=m;paint()});kind.classList.add('flat');
+    const limit=h('button',{type:'button',class:'switch'+(limited?' on':''),role:'switch','aria-checked':String(limited),'aria-label':tx('auto.limit'),onclick:()=>{limited=!limited;paint()}});
+    form.replaceChildren(...[kind,...(free?[h('small',{class:'muted'},tx('auto.now_hint')),
+      h('div',{class:'auto-head limit'},h('div',{},h('b',{},tx('auto.limit')),h('small',{},limited?tx('auto.limit_hint'):tx('auto.nolimit_hint'))),limit),
+      limited?fieldBlock(tx('auto.quota'),quota):null]:
+      [fieldBlock(tx('auto.days'),dayRow,tx('auto.days_hint')),
+      fieldBlock(tx('auto.time'),time),fieldBlock(tx('auto.quota'),quota,tx('auto.quota_hint')),
+      fieldBlock(tx('auto.gap'),gap,tx('auto.gap_hint')),
+      h('small',{class:'muted tz'},tx('auto.tz',{zone:ap.tz||tz}))]),submit].filter(Boolean));
+    how.replaceChildren(h('summary',{},tx('auto.how')),...(free?[tx('auto.now_how1'),tx('auto.now_how2'),tx('auto.now_how3')]:[tx('auto.how1'),tx('auto.how2'),tx('auto.how3')]).map(x=>h('p',{},x)));
+  };
+  paint();
   form.onsubmit=ev=>{ev.preventDefault();run(()=>save(true))};
-  const how=h('details',{class:'how'},h('summary',{},tx('auto.how')),
-    h('p',{},tx('auto.how1')),
-    h('p',{},tx('auto.how2')),
-    h('p',{},tx('auto.how3')));
   const lists=h('div',{class:'stack'},
     ap.ready.length?h('div',{class:'plain-list'},h('div',{class:'cap'},tx('auto.ready')),ap.ready.map(c=>miniRow(c,tx('auto.row_accepted')))):null,
     ap.waiting.length?h('div',{class:'plain-list'},h('div',{class:'cap'},tx('auto.waiting')),ap.waiting.map(c=>miniRow(c,tx('auto.row_sent')))):null);
@@ -892,15 +897,15 @@ function healthBox(first,queued,my){
   const paint=a=>{
     const s=a.search,rest=s?s.found-s.free-s.refused-s.passed:0;
     const lines=[
-      a.state==='limit'?`Бесплатные запросы кончились. Снова заработает в ${time(a.until)}.`:null,
-      a.state==='down'?'Последние запросы закончились ошибкой. Поиск попробует другие модели сам.':null,
+      a.state==='limit'?`Бесплатные запросы кончились. Снова заработает в ${time(a.until)}. Пока поиск показывает каналы без проверки по DNI.`:null,
+      a.state==='down'?'Последние запросы закончились ошибкой. Поиск попробует другие модели сам, а пока покажет каналы без проверки по DNI.':null,
       a.state==='idle'?'Последний час запросов не было, поэтому неизвестно, жива ли она. Нажмите «Проверить связь».':null,
       a.last_ok?`Последний ответ: ${time(a.last_ok)}, ${a.model}`:'Успешных ответов ещё не было.',
       a.error?'Последняя ошибка: '+a.error:null,
       `Запросов сегодня: ${a.today>=60?'60 или больше':a.today}`+(queued?` · ждут проверки: ${queued}`:''),
       s?`Последний поиск (${time(s.at*1000)}, «${s.channel}»): подошли по подписчикам ${s.found}. `+
         (s.found&&s.free===s.found?'Нейронку не спрашивали: ни у вас, ни у них не указано, что не рекламируют.':
-         `Без проверки ${s.free} (не указано, что не рекламируют), пропущено нейронкой ${s.passed}, отсеяно ${s.refused}, ещё не проверено ${rest}.`):null];
+         `Без проверки ${s.free} (не указано, что не рекламируют), пропущено нейронкой ${s.passed}, отсеяно ${s.refused}, ${s.loose?'показано без проверки':'ещё не проверено'} ${rest}.`):null];
     const ask=btn(a.state==='busy'?'Жду ответа…':'Проверить связь','line block',()=>run(async()=>{await api('/admin/ai/probe','POST',{});watch()}));
     ask.disabled=a.state==='busy';
     box.replaceChildren(h('div',{class:'ai-box '+a.state},h('div',{class:'state'},h('i',{}),AI_STATE[a.state]),lines.filter(Boolean).map(x=>h('p',{},x)),ask,

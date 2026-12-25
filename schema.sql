@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS autopilot (
  gap_minutes INTEGER NOT NULL DEFAULT 30 CHECK(gap_minutes BETWEEN 1 AND 1440),
  next_run TIMESTAMPTZ
 );
+-- 'slots' = accepted partners wait for the weekly slot, 'now' = published right after they agree
+ALTER TABLE autopilot ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'slots' CHECK(mode IN ('slots','now'));
+ALTER TABLE autopilot ADD COLUMN IF NOT EXISTS no_limit BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE autopilot ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS deals_auto ON vp_deals(channel_a_id) WHERE auto;
 ALTER TABLE channels ADD COLUMN IF NOT EXISTS accept_mode TEXT NOT NULL DEFAULT 'asap' CHECK(accept_mode IN ('asap','window'));
 ALTER TABLE channels ADD COLUMN IF NOT EXISTS window_days SMALLINT[] NOT NULL DEFAULT '{0,1,2,3,4,5,6}';
