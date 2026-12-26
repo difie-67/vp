@@ -1,6 +1,6 @@
 'use strict';
 const tg=window.Telegram?.WebApp;
-try{tg?.ready();tg?.expand();tg?.disableVerticalSwipes?.();tg?.setHeaderColor?.('#171a16');tg?.setBackgroundColor?.('#171a16')}catch{}
+try{tg?.ready();tg?.expand();tg?.disableVerticalSwipes?.();tg?.setHeaderColor?.('#171a16');tg?.setBackgroundColor?.('#171a16');tg?.setBottomBarColor?.('#262c21')}catch{}
 
 /* ---------- tiny DOM helpers (all dynamic text goes through text nodes) ---------- */
 const h=(tag,props,...kids)=>{
@@ -40,6 +40,7 @@ const I={
   check:pix(['.........##','........###','#......###.','##....###..','.##..###...','..#####....','...###.....','....#......']),
   plus:pix(grid(11,11,(x,y)=>(x>=4&&x<=6)||(y>=4&&y<=6))),
   clock:pix(grid(13,13,(x,y)=>ringAt(6,6,5.4)(x,y)||(x===6&&y>=2&&y<=6)||(y===6&&x>=6&&x<=9))),
+  horn:pix(['...........##','........###.#','.....###....#','#####.......#','#...#.......#','#...#.......#','#####.......#','.#.#.###....#','.#.#....###.#','.###.......##']),
   chev:pix(['#.....#','##...##','.##.##.','..###..','...#...']),
 };
 
@@ -221,6 +222,9 @@ const tiles=(items,cls='')=>h('div',{class:'tiles'},items.length?items.map(x=>h(
 const heading=(title,sub,section)=>h('div',{class:'fade intro'},h('h1',{class:'title'+(section?' section':'')},title),sub&&h('p',{class:'sub'},sub));
 const btn=(label,cls,fn,arrow)=>{const b=h('button',{type:'button',class:'btn '+cls,onclick:fn},label);if(arrow)b.append(raw(PIXEL_ARROW));return b};
 function empty(mood,title,text,action){return h('div',{class:'empty fade'},mascot(mood),h('h2',{},title),h('p',{},text),action)}
+// the first thing one sees in the search: the mascot on dark glass, the offer on lime
+function start(title,text,...actions){return h('section',{class:'start fade'},h('div',{class:'start-top'},mascot('think')),
+  h('div',{class:'start-low'},h('h2',{},title),h('p',{},text),actions))}
 const KIND={photo:'фото',video:'видео',animation:'гиф',document:'файл',audio:'аудио',voice:'голосовое',sticker:'стикер'};
 function openPost(ch){return h('a',{class:'link',href:ch.rt_url,target:'_blank',rel:'noopener',onclick:ev=>{ev.stopPropagation();if(tg?.openTelegramLink){ev.preventDefault();tg.openTelegramLink(ch.rt_url)}}},'открыть ↗')}
 // picture of the post at its own proportions: nothing is cropped
@@ -231,9 +235,10 @@ function media(ch){
     img.onload=()=>box.classList.remove('loading');img.onerror=()=>{photoCache.delete(ch.id+':'+ch.photo);box.remove()};box.append(img)});
   return box;
 }
+const TAIL='<svg viewBox="0 0 34 22" aria-hidden="true"><path d="M2 22L8 2 32 22"/></svg>';   // of the speech bubble
 function post(ch){
   const note=ch.rt_text?null:(ch.rt_synced?null:tx('card.no_preview'));
-  return h('section',{class:'post'},
+  return h('section',{class:'post'},raw(TAIL,'tail'),
     h('div',{class:'post-top'},h('span',{class:'cap'},'РТ-пост'+(KIND[ch.rt_media]?' · '+KIND[ch.rt_media]:'')),openPost(ch)),
     media(ch),
     ch.rt_text?h('div',{class:'rt'},richText(ch.rt_text,ch.rt_entities)):note&&h('div',{class:'rt soft'},note));
@@ -245,24 +250,25 @@ function ratingLine(ch){
 }
 function factsLine(ch){
   return h('div',{class:'facts'},h('span',{},h('b',{},fmt(ch.subs_count)),' '+tx('card.subs')),
-    h('span',{},tx('card.min')+' ',h('b',{},ch.min_subs?fmt(ch.min_subs):'нет')),h('span',{},tx('card.duration')+' ',h('b',{},ch.vp_duration_hours+' ч')),ratingLine(ch));
+    h('span',{},tx('card.min')+' ',h('b',{},ch.min_subs?fmt(ch.min_subs):'нет')),h('span',{},tx('card.duration')+' ',h('b',{},ch.vp_duration_hours+' ч')));
 }
-// the business card: who they are, their RT post proudly in the middle, then the rules
+// the business card: the channel "says" its RT post in a speech bubble, the numbers lie on a ribbon, then the rules
 function businessCard(ch,{badge,status,terms,cls='',footer}={}){
-  return h('article',{class:'card glass '+cls},
+  const foot=h('div',{class:'bc-foot'},h('div',{class:'rating'},ratingLine(ch)),ch.own?null:reportButton(ch));
+  return h('article',{class:'card glass biz '+cls},
     h('header',{class:'bc-head'+(ch.photo?'':' with-mascot')},
       h('div',{class:'bc-id'},
         h('div',{class:'bc-badges'},status,badge&&h('span',{class:'badge'},badge)),
         h('h2',{},ch.title),ch.username&&h('div',{class:'handle'},'@'+ch.username),ownerLine(ch)),
       ch.photo?null:mascot('cheer')),
-    factsLine(ch),post(ch),
+    post(ch),factsLine(ch),
     ch.dni_words.length?h('div',{class:'rules'},h('div',{class:'cap'},tx('card.rejects')),tiles(ch.dni_words,'no')):null,
-    terms&&h('div',{class:'terms'},terms),footer,ch.own?null:reportButton(ch));
+    ch.own&&foot,terms&&h('div',{class:'terms'},terms),footer,!ch.own&&foot);
 }
 function reportButton(ch){
   return h('button',{type:'button',class:'report',onclick:async ev=>{ev.stopPropagation();
     if(!await confirmAsk(tx('ask.report',{channel:ch.title})))return;
-    try{const r=await api(`/channels/${ch.id}/report`,'POST',{});toast(r.duplicate?tx('toast.already_reported'):tx('toast.reported'))}catch(err){showError(err.message)}}},tx('card.report'));
+    try{const r=await api(`/channels/${ch.id}/report`,'POST',{});toast(r.duplicate?tx('toast.already_reported'):tx('toast.reported'))}catch(err){showError(err.message)}}},raw(I.horn),tx('card.report'));
 }
 function ownerLine(ch){
   const a=ch.admin;if(!a)return null;
@@ -397,7 +403,7 @@ const seg=(items,cur,pick)=>h('div',{class:'seg'},items.map(([id,label,extra])=>
 /* search: manual swiping or the autopilot */
 async function searchScreen(my){
   content.append(heading(tx('search.title'),tx('search.sub'),true));
-  if(!S.channels.length)return content.append(empty('think',tx('search.nochannel_title'),tx('search.nochannel_text'),btn(tx('search.add'),'lime',openAdd,true)));
+  if(!S.channels.length)return content.append(start(tx('search.nochannel_title'),tx('search.nochannel_text'),btn(tx('search.add'),'ink block',openAdd,true)));
   if(S.channels.length>1)content.append(h('div',{class:'chiprow'},S.channels.map(c=>h('button',{class:'pick'+(c.id===S.selected?' on':''),onclick:()=>{S.selected=c.id;render()}},c.title,c.auto?h('i',{class:'dot'}):null))));
   const own=S.channels.find(c=>c.id===S.selected);
   const mode=S.searchMode[own.id]||(own.auto?'auto':'manual');
@@ -409,9 +415,9 @@ async function searchScreen(my){
   content.append(h('div',{class:'after-deck'},btn(tx('history.title'),'line sm',()=>{S.view={name:'history'};render()})));
   // nothing is searched (and the AI is not asked) until the person says so: they may have come to edit DNI first
   const go=()=>{S.go=own.id},asked=S.go===own.id;S.go=null;   // one press = one search; coming back to the tab does not start it
-  if(!asked)return holder.append(empty('think',tx('search.ready_title'),own.dni_words.length?tx('search.ready_dni'):tx('search.ready_nodni'),
-    h('div',{class:'stack'},btn(tx('search.find'),'lime',()=>{go();render()},true),
-      own.dni_words.length?null:btn(tx('search.set_dni'),'line',()=>openEdit(own.id)))),aiLine(own));
+  if(!asked)return holder.append(start(tx('search.ready_title'),own.dni_words.length?tx('search.ready_dni'):tx('search.ready_nodni'),
+    btn(tx('search.find'),'ink block',()=>{go();render()},true),
+    own.dni_words.length?null:btn(tx('search.set_dni'),'clear block',()=>openEdit(own.id))),aiLine(own));
   const wait=searchLoader(()=>my===S.epoch);holder.append(wait.node);
   const seen=new Set(),status=h('div',{class:'checking',hidden:true});content.insertBefore(status,holder);
   let pile=null,left=0,more=false,pulling=false,waiting=false;   // waiting = the AI is really at work and we keep asking
