@@ -454,3 +454,91 @@ nav{border-radius:30px}nav button{border-radius:24px}
 .pick-step[aria-disabled=true]{opacity:.45}
 .more-rules summary{padding:6px 0}
 .more-rules[open] summary{margin-bottom:12px}
+
+/* ---- matte glass with comic shapes: the RT post is a speech bubble, the numbers lie on a ribbon around the card,
+   the tabs above and the sections below are two curtains across the screen ---- */
+:root{--gloss:linear-gradient(180deg,#dcff70 0%,#c7ff1f 42%,#b2ea14 100%);--dark:linear-gradient(180deg,#4b5541,#333a2c);--paper:#e9edd6;
+  --hot:linear-gradient(180deg,#ff9d85,#ff6f50);--curtain:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,.035)),rgba(40,47,34,.985);--leaf:#435800;--nav:70px;
+  --noise-dark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
+
+/* curtains */
+.seg:not(.flat){margin:0 -16px 20px}
+.seg{gap:0;padding:0;border-radius:0;border:solid #000;border-width:2px 0;background:var(--curtain);box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 6px 14px rgba(0,0,0,.22)}
+.seg.flat{border-width:2px;box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+.seg button{min-height:50px;border-radius:0;border-bottom:4px solid transparent;padding:10px 6px 6px;color:var(--text)}
+.seg button.on{background:none;box-shadow:none;color:var(--lime);border-color:var(--lime)}
+.seg button.on b{background:var(--lime);color:var(--ink)}
+nav{left:0;right:0;bottom:0;transform:none;-webkit-backdrop-filter:none;backdrop-filter:none;width:auto;gap:0;border-radius:0;border:0;border-top:2px solid #000;background:var(--curtain);
+  padding:0 max(0px,calc(50% - 260px)) env(safe-area-inset-bottom);box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 -8px 18px rgba(0,0,0,.24)}
+nav button{min-height:var(--nav);justify-content:center;border-radius:0;border-top:4px solid transparent;padding:6px 4px 9px;gap:5px;color:var(--text)}
+nav button.on{background:none;box-shadow:none;outline:0;color:var(--lime);border-color:var(--lime)}
+nav button:focus-visible,.seg button:focus-visible{outline:2px solid var(--cream);outline-offset:-6px}
+nav i{top:4px}
+#app{padding-bottom:calc(var(--nav) + 30px + env(safe-area-inset-bottom))}
+.deck-actions{bottom:calc(var(--nav) + 6px + env(safe-area-inset-bottom))}
+
+/* tappable things: a soft light from above */
+.btn.lime,.act.big span.c{background:var(--gloss)}
+.btn.line,.pick:not(.on),.round,.act:not(.big) span.c{background:var(--dark)}
+.btn.ink{background:var(--ink);color:var(--lime);border-color:#000;--sh:var(--lime-deep);box-shadow:0 4px 0 var(--sh)}
+.btn.clear{color:var(--ink);border-color:var(--ink);background:none;--sh:transparent}
+
+/* the card */
+.glass:not(.sheet){border:2px solid #000;border-radius:26px}
+.stage .front,.card.inline{border-width:2px}
+.stage .ghost{border-radius:26px;inset:16px 24px 0}
+.biz{margin-inline:10px}
+.biz.inline{margin:6px 0 0}
+.biz .bc-head h2{font-size:28px;font-weight:700;line-height:1.1;letter-spacing:-.025em}
+.biz .handle{display:table;max-width:100%;overflow-wrap:anywhere;margin-top:7px;padding:2px 8px 3px;font-size:14px;font-weight:600;color:var(--ink);background:var(--gloss)}
+.biz .post{position:relative;isolation:isolate;margin:26px -4px 24px;padding:10px 10px 14px;border:2px solid #000;border-radius:0;color:var(--ink);
+  background:linear-gradient(170deg,var(--paper),#d6dcbb);box-shadow:inset 0 0 0 1px rgba(255,255,255,.5),4px 4px 0 #000}
+.biz .post::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:var(--noise-dark);opacity:.1}
+/* the tail overlaps the border, so the bubble is open where they meet */
+.tail{position:absolute;left:20px;top:-22px;width:34px;height:22px;pointer-events:none}
+.tail svg{width:100%;height:100%;fill:var(--paper);stroke:#000;stroke-width:2}
+.biz .post .cap{color:#4d5243}
+.biz .post .link{color:var(--leaf)}
+.biz .media{margin:0 0 12px;border:2px solid #000;border-radius:0;background:rgba(16,19,10,.12)}
+.biz .rt{padding:0 4px;color:var(--ink)}
+.biz .rt.soft{color:#4d5243}
+.biz .rt strong{color:#000}
+.biz .rt :is(a.tl,.hash){color:var(--leaf);font-weight:600}
+.biz .rt .bq{border-color:#6f8f0a;background:rgba(67,88,0,.1);color:var(--ink)}
+.biz .rt .bq::after{color:var(--leaf)}
+.biz .rt :is(code,.pre){background:rgba(16,19,10,.1);color:var(--ink)}
+.biz .rt .spoiler:not(.shown){background:rgba(16,19,10,.32);color:transparent}
+
+/* the ribbon goes 10px past the card on both sides and folds behind it */
+.biz .facts{position:relative;grid-template-columns:repeat(3,minmax(min-content,1fr));gap:0;margin:0 -28px;padding:0 10px;border:2px solid #000;color:var(--ink);background:var(--gloss);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 10px 16px rgba(0,0,0,.28)}
+.biz .facts::before,.biz .facts::after{content:"";position:absolute;top:calc(100% + 2px);width:10px;height:9px;background:var(--lime-deep)}
+.biz .facts::before{left:-2px;clip-path:polygon(0 0,100% 0,100% 100%)}
+.biz .facts::after{right:-2px;clip-path:polygon(0 0,100% 0,0 100%)}
+.biz .facts>span{padding:9px 4px 11px 12px;font-weight:500}
+@media(max-width:360px){.biz .facts{padding:0 2px}.biz .facts>span{padding-inline:8px 3px}}
+.biz .facts>span+span{border-left:2px solid #000}
+.biz .facts b{white-space:nowrap;color:var(--ink);font-size:21px;font-weight:700}
+
+.biz .rules{margin-top:22px}
+.biz .rules .cap{font-size:16px;font-weight:600;color:var(--cream)}
+.biz .tiles{gap:8px;margin-top:10px}
+.biz .rules .tiles{margin-bottom:0}
+.tile.no{font-size:14.5px;font-weight:700;padding:8px 11px 9px;border:2px solid #000;border-radius:0;color:var(--ink);background:var(--hot);box-shadow:inset 0 1px 0 rgba(255,255,255,.4);overflow-wrap:anywhere}
+.tile.no::before{content:none}
+.bc-foot{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin-top:18px;font-size:13px;color:#c3c8b2}
+.rating{padding-bottom:4px}.rating b{color:var(--cream)}.rating .bad,.rating .bad b{color:var(--red)}
+.report{flex:none;display:grid;justify-items:center;gap:6px;margin:0;padding:4px;min-height:44px;align-content:end;color:var(--text);text-decoration:none}
+.report svg{width:19.5px;height:15px;fill:var(--red)}
+
+/* the start of a search */
+.start{border:2px solid #000;box-shadow:0 5px 0 #000,0 18px 30px rgba(0,0,0,.3)}
+.start-top{position:relative;isolation:isolate;display:grid;place-items:center;padding:28px 18px 26px;border-bottom:2px solid #000;
+  background:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,.035)),rgba(28,33,23,.8)}
+.start-top .mascot{width:min(210px,70%)}
+.start-low{position:relative;isolation:isolate;display:grid;gap:12px;padding:18px 18px 24px;color:var(--ink);background:var(--gloss);box-shadow:inset 0 1px 0 rgba(255,255,255,.7)}
+.start-top::before,.start-low::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:var(--noise);opacity:.09}
+.start-low::before{background:var(--noise-dark)}
+.start-low h2{font-size:28px;line-height:1.15;font-weight:600;letter-spacing:-.025em}
+.start-low p{font-size:15px;margin-bottom:4px}
+.start .btn:focus-visible{outline-color:var(--ink)}
