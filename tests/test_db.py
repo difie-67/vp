@@ -173,13 +173,14 @@ class Flow(unittest.IsolatedAsyncioTestCase):
 
     async def test_policy_window_and_postpone(self):
         from datetime import time,datetime,timedelta,timezone
-        # B only accepts foreign posts on one weekday 12:00-20:00 (Moscow)
-        await self.db.set_policy(20,self.b,'window',[3],time(12,0),time(20,0),'Europe/Moscow')
+        from zoneinfo import ZoneInfo
+        # B only accepts foreign posts on one weekday 12:00-20:00 (Moscow); never today, or an open window would mean "now"
+        day=(datetime.now(ZoneInfo('Europe/Moscow'))+timedelta(days=2)).weekday()
+        await self.db.set_policy(20,self.b,'window',[day],time(12,0),time(20,0),'Europe/Moscow')
         d,_,_=await self.db.swipe(10,self.a,self.b,'like')
         a,b,ok,auto,times=await self.db.decide(20,d['id'],True)
-        from zoneinfo import ZoneInfo
         in_b=times[self.b].astimezone(ZoneInfo('Europe/Moscow'))     # A's post, published in B's channel
-        self.assertEqual((in_b.weekday(),in_b.hour),(3,12));self.assertTrue(in_b>datetime.now(timezone.utc))
+        self.assertEqual((in_b.weekday(),in_b.hour),(day,12));self.assertTrue(in_b>datetime.now(timezone.utc))
         self.assertLess(times[self.a],times[self.b])                  # A has no window: its post is not held back by B's window
     async def test_postpone_pins_acceptor_and_delays_requester(self):
         from datetime import datetime,timedelta,timezone
