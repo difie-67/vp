@@ -19,35 +19,34 @@ if(isWinter())(()=>{
     return d;
   }
 
-  /* ---------- garland: two twisted wires with lamps, x is counted from the screen's edge ---------- */
+  /* ---------- garland: two smooth twisted wires with small pixel lamps, x is counted from the screen's edge ---------- */
   function garland(H,phase){
-    const P=1.5,tuck=(y,by)=>{const k=Math.max(0,Math.min(1,(y-92)/36));return -by*(1-k*k*(3-2*k))};   // closer to the edge beside the heading
-    const swing=y=>7+tuck(y,4.2),front=y=>9.5+tuck(y,5)+swing(y)*Math.sin(y/36+phase),behind=y=>9.5+tuck(y,5)-swing(y)*Math.sin(y/36+phase+.35);
+    const P=1.5,AXIS=5,tuck=y=>{const k=Math.max(0,Math.min(1,(y-92)/36));return 1-k*k*(3-2*k)};   // 1 beside the heading: closer to the edge there
+    const mid=y=>AXIS-1.5*tuck(y),swing=y=>4-1.5*tuck(y),front=y=>mid(y)+swing(y)*Math.sin(y/36+phase),behind=y=>mid(y)-swing(y)*Math.sin(y/36+phase+.35);
     const wire=(line,color)=>{
-      let d='',last=null;
-      for(let r=0;r<H/P;r++){const q=Math.round(line((r+.5)*P)/P),l=last??q,a=l<q?l+1:q,b=l>q?l-1:q;d+=`M${a*P} ${r*P}h${(b-a+1)*P}v${P}h${(a-b-1)*P}z`;last=q}
-      return path(d,'stroke="#000" stroke-width="1.6"')+path(d,`fill="${color}"`);
+      let d='';for(let y=-6;y<=H+6;y+=6)d+=(d?'L':'M')+num(line(y))+' '+y;
+      return path(d,'class="wire" stroke="#000" stroke-width="2.6"')+path(d,`class="wire" stroke="${color}" stroke-width="1.3"`);
     };
-    const lamp=(x,y,i)=>{
-      const deg=(y<112?(i%2?8:-8):(i%2?-62:62)+(i%3-1)*10)*Math.PI/180,c=Math.cos(deg),s=Math.sin(deg),gx=x-s*8,gy=y+c*8;
-      const lay=f=>raster(f,x-22,y-22,x+22,y+22,P),own=f=>lay((X,Y)=>f((X-x)*c+(Y-y)*s,(Y-y)*c-(X-x)*s));   // own: along and across the lamp
+    const lamp=(x,y)=>{
+      const deg=(x>mid(y)?26:-26)*Math.PI/180,c=Math.cos(deg),s=Math.sin(deg),gx=x-s*6,gy=y+c*6;   // leans back over the wires, never towards the text
+      const lay=f=>raster(f,x-16,y-16,x+16,y+16,P),own=f=>lay((X,Y)=>f((X-x)*c+(Y-y)*s,(Y-y)*c-(X-x)*s));   // own: along and across the lamp
       const disc=R=>lay((X,Y)=>Math.hypot(X-gx,Y-gy)<R);
-      const glass=own((a,b)=>b>2.4&&b<13&&Math.abs(a)<(b<7?2.2+(b-2.4)*.42:4.1*Math.sqrt(Math.max(0,1-((b-7)/6)**2)))),socket=own((a,b)=>b>=-.6&&b<=3&&Math.abs(a)<2);
-      return path(disc(13),'fill="currentColor" fill-opacity=".13"')+path(disc(9),'fill="currentColor" fill-opacity=".24"')+path(socket+glass,'stroke="#000" stroke-width="2"')+
-        path(socket,'fill="#55643c"')+path(glass,'fill="currentColor"')+path(`M${Math.round((gx-1.5)/P-.5)*P} ${Math.round((gy-2)/P-.5)*P}h${P}v${P*2}h${-P}z`,'fill="#fff" fill-opacity=".85"');
+      const glass=own((a,b)=>b>1.8&&b<9.8&&Math.abs(a)<(b<5.3?1.7+(b-1.8)*.42:3.1*Math.sqrt(Math.max(0,1-((b-5.3)/4.5)**2)))),socket=own((a,b)=>b>=-.6&&b<=2.3&&Math.abs(a)<1.6);
+      return path(disc(9.5),'fill="currentColor" fill-opacity=".13"')+path(disc(6.8),'fill="currentColor" fill-opacity=".24"')+path(socket+glass,'stroke="#000" stroke-width="1.6"')+
+        path(socket,'fill="#55643c"')+path(glass,'fill="currentColor"')+path(`M${Math.round((gx-1)/P-.5)*P} ${Math.round((gy-1)/P-.5)*P}h${P}v${P}h${-P}z`,'fill="#fff" fill-opacity=".85"');
     };
     const groups=['','','',''];   // the lamps of one group change colour together
-    for(let y=26+phase*8,i=0;y<H-6;y+=42,i++)groups[i%4]+=lamp(front(y),y,i);
+    for(let y=26+phase*8,i=0;y<H-6;y+=42,i++)groups[i%4]+=lamp(front(y),y);
     return wire(behind,'#3f5a24')+wire(front,'#6c8a35')+groups.map((g,i)=>`<g class="lamps g${i}">${g}</g>`).join('');
   }
 
   /* ---------- falling snow: a layer holds the same flakes twice and slides by exactly one screen, so the loop has no seam ---------- */
   function snowfall(W,H){
-    return [[22,1.5,33,.55,11],[13,2.5,24,.7,9],[4,3,18,.8,8]].map(([per,p,sec,strength,sway],k)=>{
+    return [[22,4/3,33,.55,11],[13,2,24,.7,9],[4,7/3,18,.8,8]].map(([per,p,sec,strength,sway],k)=>{
       const q=random(77+k*13),n=Math.round(per*Math.min(3,W*H/(390*780)));let sides='',middle='';
       for(let i=0;i<n;i++){
         const x=Math.round(q()*W/p)*p,y=(i+q())/n*H,off=Math.abs(x/W*2-1);let d='';
-        for(const Y of [y,y+H]){const v=Math.round(Y/p)*p;d+=p>2.4&&i%2?`M${x} ${v-p}h${p}v${p}h${p}v${p}h${-p}v${p}h${-p}v${-p}h${-p}v${-p}h${p}z`:`M${x} ${v}h${p}v${p}h${-p}z`}
+        for(const Y of [y,y+H]){const v=Math.round(Y/p)*p;d+=p>1.8&&i%2?`M${x} ${v-p}h${p}v${p}h${p}v${p}h${-p}v${p}h${-p}v${-p}h${-p}v${-p}h${p}z`:`M${x} ${v}h${p}v${p}h${-p}z`}
         if(off>.72)sides+=d;else middle+=d;      // paler in the middle, where people read
       }
       const layer=svg('fall',W,2*H,path(sides,'')+path(middle,'fill-opacity=".55"'));
@@ -112,8 +111,6 @@ if(isWinter())(()=>{
   const sizes=new ResizeObserver(dress);
   function dress(){
     for(const [sel,look] of PLACES)document.querySelectorAll(sel).forEach((el,i)=>{sizes.observe(el);cover(el,look,i)});
-    // where text lies right on the page (settings, forms, autopilot) the garland steps aside, or its lamps would hide the first letters
-    back.classList.toggle('aside',!!S.view||!!content.querySelector('form,.choices,.policy,.steps,.for-channel,.auto-form,.auto-status'));
   }
   dress();
   // screens are rebuilt all the time; this runs before the browser paints, so the snow never blinks
