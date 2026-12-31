@@ -454,3 +454,10 @@ nav{border-radius:30px}nav button{border-radius:24px}
 .pick-step[aria-disabled=true]{opacity:.45}
 .more-rules summary{padding:6px 0}
 .more-rules[open] summary{margin-bottom:12px}
+
+/* the three numbers of a card are set in the pixel face, their names stay smooth; a long number widens its column */
+.facts{grid-template-columns:repeat(3,minmax(min-content,1fr))}
+.facts>span:nth-child(-n+3) b{font-family:var(--head);font-weight:600;font-size:30px;line-height:1;letter-spacing:.01em;margin-bottom:2px;white-space:nowrap}
+/* the report sits in the bottom right corner under a small pixel megaphone */
+.report{display:grid;justify-items:center;align-content:end;gap:6px;width:max-content;min-height:44px;margin:12px -4px -6px auto;padding:4px;color:var(--text);text-decoration:none}
+.report svg{width:19.5px;height:15px;fill:var(--red)}

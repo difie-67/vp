@@ -40,6 +40,7 @@ const I={
   check:pix(['.........##','........###','#......###.','##....###..','.##..###...','..#####....','...###.....','....#......']),
   plus:pix(grid(11,11,(x,y)=>(x>=4&&x<=6)||(y>=4&&y<=6))),
   clock:pix(grid(13,13,(x,y)=>ringAt(6,6,5.4)(x,y)||(x===6&&y>=2&&y<=6)||(y===6&&x>=6&&x<=9))),
+  horn:pix(['...........##','........###.#','.....###....#','#####.......#','#...#.......#','#...#.......#','#####.......#','.#.#.###....#','.#.#....###.#','.###.......##']),
   chev:pix(['#.....#','##...##','.##.##.','..###..','...#...']),
 };
 
@@ -262,7 +263,7 @@ function businessCard(ch,{badge,status,terms,cls='',footer}={}){
 function reportButton(ch){
   return h('button',{type:'button',class:'report',onclick:async ev=>{ev.stopPropagation();
     if(!await confirmAsk(tx('ask.report',{channel:ch.title})))return;
-    try{const r=await api(`/channels/${ch.id}/report`,'POST',{});toast(r.duplicate?tx('toast.already_reported'):tx('toast.reported'))}catch(err){showError(err.message)}}},tx('card.report'));
+    try{const r=await api(`/channels/${ch.id}/report`,'POST',{});toast(r.duplicate?tx('toast.already_reported'):tx('toast.reported'))}catch(err){showError(err.message)}}},raw(I.horn),tx('card.report'));
 }
 function ownerLine(ch){
   const a=ch.admin;if(!a)return null;
