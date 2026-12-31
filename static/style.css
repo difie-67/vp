@@ -461,3 +461,28 @@ nav{border-radius:30px}nav button{border-radius:24px}
 /* the report sits in the bottom right corner under a small pixel megaphone */
 .report{display:grid;justify-items:center;align-content:end;gap:6px;width:max-content;min-height:44px;margin:12px -4px -6px auto;padding:4px;color:var(--text);text-decoration:none}
 .report svg{width:19.5px;height:15px;fill:var(--red)}
+
+/* ---- winter (1 December – 15 January): static/winter.js draws it and is the only one to create these elements ---- */
+#winter{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none}
+#winter svg{position:absolute;left:0;top:0;shape-rendering:crispEdges}
+#winter .garland{transition:transform .3s}
+#winter .right{left:auto;right:0;transform:scaleX(-1)}
+#winter.aside .garland{transform:translateX(-10px)}
+#winter.aside .right{transform:translateX(10px) scaleX(-1)}
+.lamps{animation:lamps 12s infinite}
+.g0{color:#ff5638}.g1{color:#ffcb3d;animation-delay:-3.15s}.g2{color:#b8f51a;animation-delay:-6.3s}.g3{color:#4fb0ff;animation-delay:-9.45s}
+@keyframes lamps{   /* a lamp dims, takes the next colour and lights up again */
+  0%{color:#ff5638;opacity:.45}3%,20%{color:#ff5638;opacity:1}24.9%{color:#ff5638;opacity:.45}
+  25%{color:#ffcb3d;opacity:.45}28%,45%{color:#ffcb3d;opacity:1}49.9%{color:#ffcb3d;opacity:.45}
+  50%{color:#b8f51a;opacity:.45}53%,70%{color:#b8f51a;opacity:1}74.9%{color:#b8f51a;opacity:.45}
+  75%{color:#4fb0ff;opacity:.45}78%,95%{color:#4fb0ff;opacity:1}99.9%{color:#4fb0ff;opacity:.45}100%{color:#ff5638;opacity:.45}}
+#snow{position:fixed;inset:0;z-index:15;overflow:hidden;pointer-events:none}
+.sway{position:absolute;left:0;top:calc(var(--fall)*-1);animation:sway 9s infinite alternate ease-in-out}
+.fall{fill:#f7fbfd;shape-rendering:crispEdges;animation:fall 24s infinite}
+@keyframes sway{from{transform:translateX(-7px)}to{transform:translateX(7px)}}
+@keyframes fall{to{transform:translateY(var(--fall))}}
+body.typing~#snow{display:none}
+.snowcap{position:absolute;z-index:3;overflow:visible;fill:#000;pointer-events:none;shape-rendering:crispEdges}
+.btn.lime,.act.big .c{position:relative}
+.act.big .c .snowcap{fill:#000}
+@media(prefers-reduced-motion:reduce){#snow{display:none}}
