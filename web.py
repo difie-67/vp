@@ -541,7 +541,7 @@ async def admin_excuse(r):
 
 # ---------- wording: originals live in texts.json (Mini App) and bot_texts.json (chat), admins' versions in the database ----------
 CATALOG=json.loads((STATIC/'texts.json').read_text('utf-8'))
-VERSION=hashlib.md5(b''.join((STATIC/f).read_bytes() for f in ('app.js','style.css'))).hexdigest()[:10]
+VERSION=hashlib.md5(b''.join((STATIC/f).read_bytes() for f in ('app.js','winter.js','style.css'))).hexdigest()[:10]
 
 async def admin_texts(r):
     require_admin(r)
@@ -632,5 +632,5 @@ async def index(r):
         log.exception('Could not read the edited texts, showing the originals')
     data=json.dumps(texts,ensure_ascii=False).replace('<','\\u003c')   # nothing in a text can close the script tag
     page=(STATIC/'index.html').read_text('utf-8')
-    page=re.sub(r'/static/(app\.js|style\.css)',lambda m:f'{m.group(0)}?v={VERSION}',page)   # a new release is never served from an old cache
+    page=re.sub(r'/static/(app\.js|winter\.js|style\.css)',lambda m:f'{m.group(0)}?v={VERSION}',page)   # a new release is never served from an old cache
     return web.Response(text=page.replace('/*TEXTS*/{}',data,1),content_type='text/html',headers={'Cache-Control':'no-store'})
