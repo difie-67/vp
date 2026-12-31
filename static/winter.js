@@ -19,25 +19,22 @@ if(isWinter())(()=>{
     return d;
   }
 
-  /* ---------- garland: two smooth twisted wires with small pixel lamps, x is counted from the screen's edge ---------- */
+  /* ---------- garland: one winding pixel wire with small lamps on it; x is counted from the screen's edge ---------- */
   function garland(H,phase){
-    const P=1.5,AXIS=5,tuck=y=>{const k=Math.max(0,Math.min(1,(y-92)/36));return 1-k*k*(3-2*k)};   // 1 beside the heading: closer to the edge there
-    const mid=y=>AXIS-1.5*tuck(y),swing=y=>4-1.5*tuck(y),front=y=>mid(y)+swing(y)*Math.sin(y/36+phase),behind=y=>mid(y)-swing(y)*Math.sin(y/36+phase+.35);
-    const wire=(line,color)=>{
-      let d='';for(let y=-6;y<=H+6;y+=6)d+=(d?'L':'M')+num(line(y))+' '+y;
-      return path(d,'class="wire" stroke="#000" stroke-width="2.6"')+path(d,`class="wire" stroke="${color}" stroke-width="1.3"`);
-    };
-    const lamp=(x,y)=>{
-      const deg=(x>mid(y)?26:-26)*Math.PI/180,c=Math.cos(deg),s=Math.sin(deg),gx=x-s*6,gy=y+c*6;   // leans back over the wires, never towards the text
-      const lay=f=>raster(f,x-16,y-16,x+16,y+16,P),own=f=>lay((X,Y)=>f((X-x)*c+(Y-y)*s,(Y-y)*c-(X-x)*s));   // own: along and across the lamp
-      const disc=R=>lay((X,Y)=>Math.hypot(X-gx,Y-gy)<R);
-      const glass=own((a,b)=>b>1.8&&b<9.8&&Math.abs(a)<(b<5.3?1.7+(b-1.8)*.42:3.1*Math.sqrt(Math.max(0,1-((b-5.3)/4.5)**2)))),socket=own((a,b)=>b>=-.6&&b<=2.3&&Math.abs(a)<1.6);
+    const P=1.5,C=2,tuck=y=>{const k=Math.max(0,Math.min(1,(y-92)/36));return 1-k*k*(3-2*k)};   // C is a cell of the wire; tuck is 1 beside the heading: closer to the edge there
+    const col=y=>Math.round((2.5-tuck(y))*(1+Math.sin(y/19+phase)));
+    let d='',last=col(0);
+    for(let r=0;r<H/C;r++){const c=col(r*C),a=Math.min(c,last);d+=`M${a*C} ${r*C}h${(Math.abs(c-last)+1)*C}v${C}H${a*C}z`;last=c}
+    const lamp=y0=>{
+      const x=(Math.round(Math.max(4.6,Math.min(9.8,col(y0)*C+C/2))/P-.5)+.5)*P,y=Math.round(y0/P)*P;   // kept between the edge and the text
+      const lay=f=>raster((X,Y)=>f(Math.abs(X-x),Y-y),x-12,y-6,x+12,y+18,P),disc=R=>lay((a,b)=>Math.hypot(a,b-5.2)<R);
+      const glass=lay((a,b)=>b>1.5&&b<10.5&&a<(b<3||b>9?1.6:3.1)),socket=lay((a,b)=>b>-1.5&&b<1.5&&a<1.6);
       return path(disc(9.5),'fill="currentColor" fill-opacity=".13"')+path(disc(6.8),'fill="currentColor" fill-opacity=".24"')+path(socket+glass,'stroke="#000" stroke-width="1.6"')+
-        path(socket,'fill="#55643c"')+path(glass,'fill="currentColor"')+path(`M${Math.round((gx-1)/P-.5)*P} ${Math.round((gy-1)/P-.5)*P}h${P}v${P}h${-P}z`,'fill="#fff" fill-opacity=".85"');
+        path(socket,'fill="#55643c"')+path(glass,'fill="currentColor"')+path(`M${num(x-P*1.5)} ${y+P*2}h${P}v${P*2}h${-P}z`,'fill="#fff" fill-opacity=".85"');
     };
-    const groups=['','','',''];   // the lamps of one group change colour together
-    for(let y=26+phase*8,i=0;y<H-6;y+=42,i++)groups[i%4]+=lamp(front(y),y);
-    return wire(behind,'#3f5a24')+wire(front,'#6c8a35')+groups.map((g,i)=>`<g class="lamps g${i}">${g}</g>`).join('');
+    const groups=['','','',''],GAP=[33,51,39,57,30,45];   // the lamps of one group change colour together; uneven gaps put them at different depths of the bends
+    for(let y=20+phase*9,i=0;y<H-14;y+=GAP[(i+(phase>1?2:0))%6],i++)groups[i%4]+=lamp(y);
+    return path(d,`transform="translate(0 ${C})"`)+path(d,'fill="#6c8a35"')+groups.map((g,i)=>`<g class="lamps g${i}">${g}</g>`).join('');
   }
 
   /* ---------- falling snow: a layer holds the same flakes twice and slides by exactly one screen, so the loop has no seam ---------- */

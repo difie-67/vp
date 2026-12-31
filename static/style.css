@@ -465,7 +465,6 @@ nav{border-radius:30px}nav button{border-radius:24px}
 /* ---- winter (1 December – 15 January): static/winter.js draws it and is the only one to create these elements ---- */
 #winter{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none}
 #winter svg{position:absolute;left:0;top:0;shape-rendering:crispEdges}
-#winter .wire{fill:none;stroke-linejoin:round;shape-rendering:geometricPrecision}
 #winter .right{left:auto;right:0;transform:scaleX(-1)}
 .lamps{animation:lamps 12s infinite}
 .g0{color:#ff5638}.g1{color:#ffcb3d;animation-delay:-3.15s}.g2{color:#b8f51a;animation-delay:-6.3s}.g3{color:#4fb0ff;animation-delay:-9.45s}
